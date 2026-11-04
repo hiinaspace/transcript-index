@@ -75,7 +75,11 @@ def _jdump(x) -> str:
 
 def claude_code_files() -> list[str]:
     base = str(HOME / ".claude/projects")
-    return glob.glob(f"{base}/*/*.jsonl") + glob.glob(f"{base}/*/*/subagents/*.jsonl")
+    # Subagents live in <sid>/subagents/agent-*.jsonl; Workflow agents one level
+    # deeper in <sid>/subagents/workflows/wf_*/agent-*.jsonl (journal.jsonl is not a transcript).
+    return glob.glob(f"{base}/*/*.jsonl") + glob.glob(
+        f"{base}/*/*/subagents/**/agent-*.jsonl", recursive=True
+    )
 
 
 MIDTURN = "The user sent a new message while you were working:\n"
