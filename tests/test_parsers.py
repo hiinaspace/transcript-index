@@ -1,0 +1,88 @@
+import json
+
+from tix import db, sources
+from tix.model import Msg, Session, write
+
+
+def test_chatgpt_walks_current_branch_only():
+    conv = {
+        "current_node": "c2",
+        "mapping": {
+            "root": {"parent": None, "message": None},
+            "u1": {"parent": "root", "message": {"author": {"role": "user"}}},
+            "c1": {"parent": "u1", "message": {"author": {"role": "assistant"}}},  # old retry
+            "c2": {"parent": "u1", "message": {"author": {"role": "assistant"}}},
+        },
+    }
+    nodes = sources.chatgpt_current_branch(conv)
+    assert [id(n) for n in nodes] == [id(conv["mapping"][k]) for k in ("root", "u1", "c2")]
+
+
+def _line(**d):
+    return json.dumps(d) + "\n"
+
+
+def test_claude_code_usage_dedup_and_owner(tmp_path):
+    usage = {"input_tokens": 3, "cache_read_input_tokens": 100, "output_tokens": 50}
+    msg = {"id": "msg_1", "model": "claude-opus-5-5", "usage": usage}
+    lines = [
+        _line(
+            type="user",
+            sessionId="S1",
+            cwd="/home/s/org",
+            entrypoint="cli",
+            timestamp="2026-11-01T00:00:00Z",
+            message={"content": "find the pgrep thing"},
+        ),
+        _line(
+            type="assistant",
+            sessionId="S1",
+            timestamp="2026-11-01T00:00:01Z",
+            effort="high",
+            message={**msg, "content": [{"type": "text", "text": "ok"}]},
+        ),
+        _line(
+            type="assistant",
+            sessionId="S1",
+            timestamp="2026-11-01T00:00:02Z",
+            effort="high",
+            message={
+                **msg,
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "name": "Bash",
+                        "input": {"command": "cat /home/s/org/x.md"},
+                    }
+                ],
+            },
+        ),
+        _line(
+            type="user",
+            sessionId="S1",
+            timestamp="2026-11-01T00:00:03Z",
+            message={"content": "<system-reminder>injected</system-reminder>"},
+        ),
+    ]
+    p = tmp_path / "S1.jsonl"
+    p.write_text("".join(lines))
+    s = sources.parse_claude_code(str(p))
+    assert s is not None
+    assert list(s.usage) == ["anthropic:msg_1"]  # two streamed lines, one response
+    assert s.usage["anthropic:msg_1"].effort == "high"
+    assert [m.text for m in s.msgs if m.owner] == ["find the pgrep thing"]
+    assert s.paths["/home/s/org/x.md"] == 1
+
+
+def test_export_append_only(tmp_path):
+    con = db.connect(tmp_path / "t.db")
+    long = Session("chatgpt:a", "chatgpt", "openai", "chatgpt-export", "a", "web")
+    for i in range(3):
+        long.add(Msg(f"2026-01-0{i + 1}", "user", "text", f"m{i}", owner=True))
+    assert write(con, long, append_only=True) == "new"
+    short = Session("chatgpt:a", "chatgpt", "openai", "chatgpt-export", "a", "web")
+    short.add(Msg("2026-01-01", "user", "text", "m0"))
+    assert write(con, short, append_only=True) == "kept"
+    assert con.execute("SELECT count(*) FROM messages").fetchone()[0] == 3
+    hits = con.execute("SELECT count(*) FROM fts WHERE fts MATCH 'm1'").fetchone()[0]
+    assert hits == 1

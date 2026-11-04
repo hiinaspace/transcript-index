@@ -1,0 +1,32 @@
+[project]
+name = "transcript-index"
+version = "0.1.0"
+description = "Private local index of S's Claude, Codex and ChatGPT transcripts"
+readme = "README.md"
+requires-python = ">=3.14"
+authors = [{ name = "Hiina", email = "hiina@hiina.space" }]
+dependencies = []
+
+[project.scripts]
+tix = "tix.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.8,<1"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
+module-name = "tix"
+
+[dependency-groups]
+dev = ["pytest>=8.3", "ruff>=0.9", "ty>=0.0.1a1", "pre-commit>=4"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501", "SIM108"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

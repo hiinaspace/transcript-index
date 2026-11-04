@@ -1,0 +1,187 @@
+"""In-memory session record and the writer that replaces it in the store."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from collections import Counter
+from dataclasses import dataclass, field
+
+PATH_RE = re.compile(r"/home/s/[^\s\"'\\<>)`;|,]+")
+
+TOOL_RESULT_MAX = 4000
+TOOL_USE_MAX = 8000
+
+# Prefixes of "user" turns that are not S typing: injected context, agent briefs,
+# harness notices. Mirrors the 2026-11-03 WIP extractor.
+SKIP_PREFIX = (
+    "<",
+    "Caveat:",
+    "[Request interrupted",
+    "This session is being continued",
+    "Another Claude session",
+    "Base directory for this skill",
+    "# AGENTS.md instructions",
+    "You are ",
+    "Act as ",
+    "Reply with",
+    "Background (from",
+    "# Brief",
+    "# Fix",
+    "Below is",
+    "Below are",
+    "Answer each",
+    "Produce a",
+    "Write a ",
+    "Read the short",
+    "Quote the",
+    "[Image",
+    "## Page contract",
+    "# Workflow",
+    "[SYSTEM NOTIFICATION",
+)
+KEEP_LT = ("<bash-input>",)
+
+
+def typed(t: str | None) -> bool:
+    """True if a user-role text looks like something S typed himself."""
+    t = (t or "").strip()
+    if not t:
+        return False
+    if t.startswith(KEEP_LT):
+        return True
+    return not (t.startswith(SKIP_PREFIX) or re.fullmatch(r"/[\w:-]+", t))
+
+
+@dataclass
+class Msg:
+    ts: str | None
+    role: str
+    kind: str
+    text: str
+    model: str | None = None
+    effort: str | None = None
+    owner: bool = False
+    usage_key: str | None = None
+
+
+@dataclass
+class Usage:
+    key: str
+    ts: str | None
+    model: str | None
+    effort: str | None
+    input: int = 0
+    cache_read: int = 0
+    cache_write: int = 0
+    output: int = 0
+    reasoning: int = 0
+
+
+@dataclass
+class Session:
+    sid: str
+    service: str
+    vendor: str
+    source: str
+    native_id: str
+    kind: str
+    host: str | None = None
+    cwd: str | None = None
+    title: str | None = None
+    parent_sid: str | None = None
+    file: str | None = None
+    hint: str | None = None
+    msgs: list[Msg] = field(default_factory=list)
+    usage: dict[str, Usage] = field(default_factory=dict)
+    paths: Counter = field(default_factory=Counter)
+
+    def add(self, m: Msg) -> None:
+        if m.text is None:
+            return
+        if m.kind == "tool_result" and len(m.text) > TOOL_RESULT_MAX:
+            m.text = m.text[:TOOL_RESULT_MAX] + "…[truncated]"
+        elif m.kind == "tool_use":
+            for p in PATH_RE.findall(m.text):
+                self.paths[p] += 1
+            if len(m.text) > TOOL_USE_MAX:
+                m.text = m.text[:TOOL_USE_MAX] + "…[truncated]"
+        if not m.text.strip():
+            return
+        self.msgs.append(m)
+
+
+def write(con: sqlite3.Connection, s: Session, append_only: bool = False) -> str:
+    """Replace session s in the store. Returns 'new' | 'replaced' | 'kept'.
+
+    append_only: exports are lossy snapshots; never let a shorter copy of a
+    conversation overwrite a longer one already stored.
+    """
+    row = con.execute("SELECT n_msgs FROM sessions WHERE sid=?", (s.sid,)).fetchone()
+    if row and append_only and (row[0] or 0) > len(s.msgs):
+        return "kept"
+    con.execute("DELETE FROM messages WHERE sid=?", (s.sid,))
+    con.execute("DELETE FROM usage WHERE sid=?", (s.sid,))
+    tss = [m.ts for m in s.msgs if m.ts]
+    if not s.title:
+        first = next((m.text for m in s.msgs if m.owner), None) or next(
+            (m.text for m in s.msgs if m.role == "user" and m.kind == "text"), None
+        )
+        s.title = " ".join(first.split())[:80] if first else None
+    con.execute(
+        "INSERT OR REPLACE INTO sessions(sid, service, vendor, source, native_id, parent_sid, kind,"
+        " host, cwd, title, started, ended, hint, paths, file, n_msgs, project, map_how)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,"
+        " (SELECT project FROM sessions WHERE sid=?), (SELECT map_how FROM sessions WHERE sid=?))",
+        (
+            s.sid,
+            s.service,
+            s.vendor,
+            s.source,
+            s.native_id,
+            s.parent_sid,
+            s.kind,
+            s.host,
+            s.cwd,
+            s.title,
+            min(tss) if tss else None,
+            max(tss) if tss else None,
+            s.hint,
+            json.dumps(dict(s.paths.most_common(60))) if s.paths else None,
+            s.file,
+            len(s.msgs),
+            s.sid,
+            s.sid,
+        ),
+    )
+    con.executemany(
+        "INSERT INTO messages(sid, seq, ts, role, kind, model, effort, text, owner, usage_key)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?)",
+        [
+            (s.sid, i, m.ts, m.role, m.kind, m.model, m.effort, m.text, int(m.owner), m.usage_key)
+            for i, m in enumerate(s.msgs)
+        ],
+    )
+    # A usage key already owned by another session (e.g. a resumed Claude Code
+    # session that copied earlier turns) keeps its first owner.
+    con.executemany(
+        "INSERT OR IGNORE INTO usage(usage_key, sid, ts, model, effort, input, cache_read,"
+        " cache_write, output, reasoning) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        [
+            (
+                u.key,
+                s.sid,
+                u.ts,
+                u.model,
+                u.effort,
+                u.input,
+                u.cache_read,
+                u.cache_write,
+                u.output,
+                u.reasoning,
+            )
+            for u in s.usage.values()
+        ],
+    )
+    return "replaced" if row else "new"
