@@ -5,6 +5,7 @@ Recomputed on every ingest (cheap) because project notes change.
 
 from __future__ import annotations
 
+import datetime as dt
 import glob
 import importlib.util
 import json
@@ -60,7 +61,8 @@ def _projects(A):
     return projects
 
 
-def remap(con: sqlite3.Connection) -> Counter:
+def remap(con: sqlite3.Connection, recent_days: int | None = None) -> Counter:
+    """Recompute project mapping. recent_days: only sessions unmapped or active in that window (fast path)."""
     A = _load_activity()
     projects = _projects(A)
     checkouts = {}
@@ -80,7 +82,7 @@ def remap(con: sqlite3.Connection) -> Counter:
 
     def mentioned(sid: str) -> str | None:
         cnt = Counter()
-        for (t,) in con.execute("SELECT text FROM messages WHERE sid=? AND owner=1", (sid,)):
+        for (t,) in con.execute("SELECT text FROM messages WHERE sid=? AND +owner=1", (sid,)):
             for m in name_re.findall(t or ""):
                 cnt[names[A.norm(m)]] += 1
         if not cnt:
@@ -91,7 +93,15 @@ def remap(con: sqlite3.Connection) -> Counter:
         return None
 
     stats: Counter = Counter()
-    rows = con.execute("SELECT sid, cwd, paths, hint FROM sessions").fetchall()
+    q = "SELECT sid, cwd, paths, hint FROM sessions"
+    args: tuple = ()
+    if recent_days is not None:
+        cut = (dt.datetime.now(dt.UTC) - dt.timedelta(days=recent_days)).strftime(
+            "%Y-%m-%dT%H:%M:%S"
+        )
+        q += " WHERE map_how IS NULL OR ended >= ?"
+        args = (cut,)
+    rows = con.execute(q, args).fetchall()
     updates = []
     for sid, cwd, paths, hint in rows:
         cwd = (cwd or "").replace("/home/claude/", "/home/s/")

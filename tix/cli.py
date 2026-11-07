@@ -1,7 +1,10 @@
 """tix — query S's transcript index.
 
 tix ingest [--only claude-code,codex,claude-ai,chatgpt,agentsview] [--force]
-tix usage  [--days 14 | --since DATE] [--by project,model] [--weekly] [--service S]
+tix usage  [--days 14 | --since DATE] [--until T] [--by project,model|session,loop,headless,hour,..]
+           [--weekly] [--service S] [--model M] [--headless include|exclude|only]   ($, assumed prices)
+tix calibrate [--bar all|fable]     $ per 1% of weekly quota bar (needs `tix ingest --only quota`)
+tix wakes [SESSION] [--days 7] [--min-cost 5] [--calls]   $ by turn starter, ctx size
 tix search PHRASE [--service S] [--owner] [--no-tools] [--since DATE] [-n 20]
 tix words  [--since DATE] [--project P] [--service S] [--jsonl]
 tix stats
@@ -15,8 +18,9 @@ import datetime as dt
 import json
 import sqlite3
 import sys
+from collections import defaultdict
 
-from . import db
+from . import db, pricing, report
 
 SERVICES_NO_TOKENS = "claude-ai, duet, chatgpt (exports carry no token counts)"
 
@@ -60,15 +64,7 @@ def cmd_ingest(a):
     run(con, only=only, force=a.force, workers=a.workers)
 
 
-GROUPS = {
-    "project": "coalesce(s.project, '(unmapped)')",
-    "model": "coalesce(u.model, '?')",
-    "service": "s.service",
-    "effort": "coalesce(u.effort, '-')",
-    "kind": "s.kind",
-    "host": "coalesce(s.host, '-')",
-    "day": "substr(u.ts, 1, 10)",
-}
+GROUPS = report.GROUPS
 
 
 def cmd_usage(a):
@@ -77,38 +73,96 @@ def cmd_usage(a):
     for b in by:
         if b not in GROUPS:
             sys.exit(f"--by: unknown {b!r}; choose from {', '.join(GROUPS)}")
-    cols = [GROUPS[b] for b in by]
     if a.weekly:
-        cols.insert(0, "strftime('%G-W%V', substr(u.ts,1,19))")
         by.insert(0, "week")
-    where, args = ["u.ts >= ?"], [_since(a)]
-    if a.until:
-        where.append("u.ts < ?")
-        args.append(a.until)
-    if a.service:
-        where.append("s.service = ?")
-        args.append(a.service)
-    sel = ", ".join(cols)
-    q = (
-        f"SELECT {sel}, count(DISTINCT u.sid), count(*), sum(u.input), sum(u.cache_read),"
-        f" sum(u.cache_write), sum(u.output),"
-        f" sum(u.input + u.cache_read + u.cache_write + u.output) AS total"
-        f" FROM usage u JOIN sessions s ON s.sid = u.sid WHERE {' AND '.join(where)}"
-        f" GROUP BY {sel} ORDER BY {'1, ' if a.weekly else ''}total DESC"
+        GROUPS["week"] = "strftime('%G-W%V', substr(u.ts,1,19))"
+    agg, sess, unpriced = report.usage_rows(
+        con, by, _since(a), a.until, a.service, a.headless, a.model
     )
-    rows = con.execute(q, args).fetchall()
     n = len(by)
-    out = [list(r[:n]) + [r[n], r[n + 1]] + [_h(x) for x in r[n + 2 :]] for r in rows[: a.limit]]
-    tot = [sum(r[i] or 0 for r in rows) for i in range(n, n + 7)]
-    out.append(["TOTAL"] + [""] * (n - 1) + tot[:2] + [_h(x) for x in tot[2:]])
-    print(f"Token usage since {_since(a)[:10]}" + (f" ({a.service})" if a.service else ""))
+
+    def spend(k):
+        d = agg[k]
+        return (-(d["main"] + d["sub"]), -(d["in"] + d["cr"] + d["cw"] + d["out"]))
+
+    keys = sorted(agg, key=lambda k: ((k[0] if a.weekly else ""), *spend(k)))
+    tot = defaultdict(float)
+    out = []
+    for k in keys:
+        d = agg[k]
+        for f in d:
+            tot[f] += d[f]
+        if len(out) < a.limit:
+            out.append(_row(list(k), sess.get(k), d))
+    out.append(_row(["TOTAL"] + [""] * (n - 1), sum(sess.values()), tot))
+    print(
+        f"Usage since {_since(a)[:10]}"
+        + (f" ({a.service})" if a.service else "")
+        + f"  headless={a.headless}"
+    )
     _table(
-        out, by + ["sessions", "responses", "input", "cache_read", "cache_write", "output", "total"]
+        out,
+        by
+        + [
+            "sessions",
+            "calls",
+            "input",
+            "cache_read",
+            "cache_write",
+            "output",
+            "main $",
+            "subagent $",
+            "total $",
+        ],
     )
     print(
-        "\ninput = uncached input; output includes reasoning/thinking; "
-        f"no token data for {SERVICES_NO_TOKENS}."
+        f"\n$ = {pricing.ASSUMED}. Subagent transcripts are attributed to their parent session/project."
     )
+    print(
+        "input = uncached input; output includes reasoning. Headless = Agent SDK/`claude -p` runs (kind=sdk)."
+    )
+    if unpriced:
+        print(
+            "unpriced (tokens, $0 above): "
+            + ", ".join(
+                f"{m} {_h(t)}" for m, t in sorted(unpriced.items(), key=lambda x: -x[1])[:6]
+            )
+        )
+    print(f"no token data for {SERVICES_NO_TOKENS}.")
+
+
+def _row(key, nsess, d):
+    return [
+        *key,
+        nsess if nsess is not None else "",
+        int(d["calls"]),
+        _h(d["in"]),
+        _h(d["cr"]),
+        _h(d["cw"]),
+        _h(d["out"]),
+        f"${d['main']:,.2f}",
+        f"${d['sub']:,.2f}",
+        f"${d['main'] + d['sub']:,.2f}",
+    ]
+
+
+def cmd_calibrate(a):
+    con = db.connect(a.db, readonly=True)
+    report.calibrate(con, a.bar)
+
+
+def cmd_export_status(a):
+    if not a.no_ingest:
+        from .ingest import run
+
+        run(db.connect(a.db), only={"claude-code", "quota"}, workers=a.workers, quick=True)
+    con = db.connect(a.db, readonly=True)
+    print(json.dumps(report.export_status(con, a.days)))
+
+
+def cmd_wakes(a):
+    con = db.connect(a.db, readonly=True)
+    report.wakes(con, _since(a), a.until, a.session, a.min_cost, a.calls)
 
 
 def _fts_query(q: str, raw: bool) -> str:
@@ -258,8 +312,29 @@ def main(argv=None):
     s.add_argument("--by", default="project,model", help=",".join(GROUPS))
     s.add_argument("--weekly", action="store_true")
     s.add_argument("--service")
+    s.add_argument("--model", help="substring filter, e.g. fable")
+    s.add_argument("--headless", choices=report.HEADLESS_MODES, default="include")
     s.add_argument("--limit", type=int, default=60)
     s.set_defaults(f=cmd_usage)
+
+    s = sub.add_parser("calibrate", help="$ per 1%% of the weekly quota bar, per plan tier")
+    s.add_argument("--bar", choices=["all", "fable"], default="all")
+    s.set_defaults(f=cmd_calibrate)
+
+    s = sub.add_parser("export-status", help="aggregate JSON for org-web push (no transcript text)")
+    s.add_argument("--days", type=int, default=14)
+    s.add_argument("--no-ingest", action="store_true")
+    s.add_argument("--workers", type=int, default=4)
+    s.set_defaults(f=cmd_export_status)
+
+    s = sub.add_parser("wakes", help="$ by what started each turn; context size; >300k flag")
+    s.add_argument("session", nargs="?", help="session id prefix (omit: all above --min-cost)")
+    s.add_argument("--days", type=int, default=7)
+    s.add_argument("--since")
+    s.add_argument("--until")
+    s.add_argument("--min-cost", type=float, default=5.0)
+    s.add_argument("--calls", action="store_true", help="with a session: list every call")
+    s.set_defaults(f=cmd_wakes)
 
     s = sub.add_parser("search", help="full-text phrase search across all services")
     s.add_argument("phrase")

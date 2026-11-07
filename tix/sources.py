@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from .model import Msg, Session, Usage, typed
+from .wake import turn_kind
 
 HOME = Path.home()
 HOST = os.uname().nodename
@@ -97,6 +98,8 @@ def parse_claude_code(path: str) -> Session | None:
     s: Session | None = None
     title = None
     usage: dict[str, Usage] = {}
+    cur_kind: str | None = "subagent" if is_sub else "start"
+    turn_no = 0
     for d in _records(path):
         t = d.get("type")
         if t in ("custom-title", "ai-title"):
@@ -172,6 +175,8 @@ def parse_claude_code(path: str) -> Session | None:
                     cache_write=u.get("cache_creation_input_tokens") or 0,
                     output=u.get("output_tokens") or 0,
                     reasoning=otd.get("thinking_tokens") or 0,
+                    turn_kind=cur_kind,
+                    turn=turn_no,
                 )
             content = msg.get("content")
             if isinstance(content, str):
@@ -204,6 +209,22 @@ def parse_claude_code(path: str) -> Session | None:
         else:
             content = msg.get("content")
             meta = bool(d.get("isMeta") or d.get("isCompactSummary"))
+            if not is_sub and not d.get("isMeta") and not side:
+                raw = msg.get("content")
+                blocks = [{"type": "text", "text": raw}] if isinstance(raw, str) else raw or []
+                if not (
+                    blocks
+                    and all(isinstance(x, dict) and x.get("type") == "tool_result" for x in blocks)
+                ):
+                    txt_all = " ".join(
+                        x.get("text", "")
+                        for x in blocks
+                        if isinstance(x, dict) and x.get("type") == "text"
+                    )
+                    k = turn_kind(txt_all, bool(d.get("isCompactSummary")))
+                    if k:
+                        cur_kind = k
+                        turn_no += 1
             origin = d.get("origin")
             human = not (isinstance(origin, dict) and origin.get("kind") not in (None, "human"))
             if isinstance(content, str):

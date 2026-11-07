@@ -86,3 +86,26 @@ def test_export_append_only(tmp_path):
     assert con.execute("SELECT count(*) FROM messages").fetchone()[0] == 3
     hits = con.execute("SELECT count(*) FROM fts WHERE fts MATCH 'm1'").fetchone()[0]
     assert hits == 1
+
+
+def test_pricing_and_turn_kind():
+    from tix import pricing
+    from tix.wake import turn_kind
+
+    # 1M of each token class on Opus: 5 + 25 + 0.5 + 6.25
+    c = pricing.cost("claude-opus-5-5", 1_000_000, 1_000_000, 1_000_000, 1_000_000)
+    assert c is not None and abs(c - 36.75) < 1e-9
+    assert pricing.cost("gpt-6.1-sol", 1, 1, 1, 1) is None
+    assert turn_kind("hello") == "S message"
+    assert turn_kind("<task-notification>x</task-notification>") == "task notification"
+    assert turn_kind("   ") is None
+    assert turn_kind("x", compact=True) == "compaction"
+
+
+def test_parse_reset():
+    import datetime as dt
+
+    from tix.quota import parse_reset
+
+    d = parse_reset("Nov 11, 1:59am (America/Denver)", dt.datetime(2026, 11, 7, tzinfo=dt.UTC))
+    assert d == dt.datetime(2026, 11, 11, 8, 59, tzinfo=dt.UTC)

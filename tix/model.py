@@ -77,6 +77,8 @@ class Usage:
     cache_write: int = 0
     output: int = 0
     reasoning: int = 0
+    turn_kind: str | None = None  # what started the turn this call belongs to (Claude Code)
+    turn: int | None = None
 
 
 @dataclass
@@ -167,7 +169,7 @@ def write(con: sqlite3.Connection, s: Session, append_only: bool = False) -> str
     # session that copied earlier turns) keeps its first owner.
     con.executemany(
         "INSERT OR IGNORE INTO usage(usage_key, sid, ts, model, effort, input, cache_read,"
-        " cache_write, output, reasoning) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        " cache_write, output, reasoning, turn_kind, turn) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         [
             (
                 u.key,
@@ -180,6 +182,8 @@ def write(con: sqlite3.Connection, s: Session, append_only: bool = False) -> str
                 u.cache_write,
                 u.output,
                 u.reasoning,
+                u.turn_kind,
+                u.turn,
             )
             for u in s.usage.values()
         ],
