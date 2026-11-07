@@ -101,11 +101,17 @@ def _export(con, name, paths, parser, force):
     return c
 
 
-def run(con: sqlite3.Connection, only: set[str] | None = None, force: bool = False, workers=6):
+def run(
+    con: sqlite3.Connection,
+    only: set[str] | None = None,
+    force: bool = False,
+    workers=6,
+    quick: bool = False,
+):
     want = lambda k: only is None or k in only  # noqa: E731
     if force:
         con.execute("DELETE FROM files")
-    ex = export_files()
+    ex = export_files() if only != {"quota"} else {}
     if want("claude-code"):
         _log(_live(con, "claude-code", S.claude_code_files(), _parse_cc, "cc-jsonl", workers))
     if want("codex"):
@@ -151,5 +157,6 @@ def run(con: sqlite3.Connection, only: set[str] | None = None, force: bool = Fal
         from .quota import ingest_history
 
         _log(f"quota: {ingest_history(con)} new readings")
-    _log("mapping:", dict(remap(con)))
+    if only != {"quota"}:
+        _log("mapping:", dict(remap(con, 3 if quick else None)))
     con.commit()

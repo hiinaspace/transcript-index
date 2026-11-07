@@ -151,6 +151,15 @@ def cmd_calibrate(a):
     report.calibrate(con, a.bar)
 
 
+def cmd_export_status(a):
+    if not a.no_ingest:
+        from .ingest import run
+
+        run(db.connect(a.db), only={"claude-code", "quota"}, workers=a.workers, quick=True)
+    con = db.connect(a.db, readonly=True)
+    print(json.dumps(report.export_status(con, a.days)))
+
+
 def cmd_wakes(a):
     con = db.connect(a.db, readonly=True)
     report.wakes(con, _since(a), a.until, a.session, a.min_cost, a.calls)
@@ -311,6 +320,12 @@ def main(argv=None):
     s = sub.add_parser("calibrate", help="$ per 1%% of the weekly quota bar, per plan tier")
     s.add_argument("--bar", choices=["all", "fable"], default="all")
     s.set_defaults(f=cmd_calibrate)
+
+    s = sub.add_parser("export-status", help="aggregate JSON for org-web push (no transcript text)")
+    s.add_argument("--days", type=int, default=14)
+    s.add_argument("--no-ingest", action="store_true")
+    s.add_argument("--workers", type=int, default=4)
+    s.set_defaults(f=cmd_export_status)
 
     s = sub.add_parser("wakes", help="$ by what started each turn; context size; >300k flag")
     s.add_argument("session", nargs="?", help="session id prefix (omit: all above --min-cost)")

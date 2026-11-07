@@ -152,23 +152,36 @@ def calibrate(con, bar="all", out=sys.stdout):
         hi = f"{cost / (d - 1):,.2f}" if d > 1 else "inf"
         return f"${cost / d:,.2f} [{cost / (d + 1):,.2f}-{hi}]"
 
-    print("== Cumulative since week start (the quota-per-task report's method) ==", file=out)
+    print(
+        "== Cumulative since the bar last reset (the quota-per-task report's method) ==", file=out
+    )
     table = []
+    seg_start, seg_pct, prev = None, 0.0, None
     for at, pct, ws in rows:
-        if not ws or not pct:
+        if prev is None:
+            seg_start, seg_pct = ws or at, 0.0
+        elif pct < prev - 5:
+            seg_start, seg_pct = at, pct  # early reset: count from the first reading after it
+            print(
+                f"  (bar reset between readings: {prev:g}% -> {pct:g}%, counting from {at})",
+                file=out,
+            )
+        prev = pct
+        d = pct - seg_pct
+        if d <= 0 or not seg_start:
             continue
-        ci = window_cost(con, ws, at, "include", model_like)[0]
-        ce = window_cost(con, ws, at, "exclude", model_like)[0]
+        ci = window_cost(con, seg_start, at, "include", model_like)[0]
+        ce = window_cost(con, seg_start, at, "exclude", model_like)[0]
         table.append(
             [
                 at,
                 plan_at(at)[0],
                 f"{pct:g}",
-                ws[:13],
+                seg_start[:16],
                 f"{ci:,.0f}",
                 f"{ce:,.0f}",
-                fmt(ci, pct),
-                fmt(ce, pct),
+                fmt(ci, d),
+                fmt(ce, d),
             ]
         )
     _print_table(
@@ -177,7 +190,7 @@ def calibrate(con, bar="all", out=sys.stdout):
             "reading(UTC)",
             "plan",
             "bar%",
-            "week from",
+            "counted from",
             "$ all",
             "$ no-headless",
             "$/% all",
@@ -193,6 +206,8 @@ def calibrate(con, bar="all", out=sys.stdout):
         if wa != wb:
             continue
         d = pb - pa
+        if d < 0:
+            continue
         ci = window_cost(con, a, b, "include", model_like)[0]
         ce = window_cost(con, a, b, "exclude", model_like)[0]
         plan = plan_at(a)[0]
@@ -306,3 +321,61 @@ def wakes(con, since, until=None, session=None, min_cost=5.0, calls=False, out=s
 
 def now() -> str:
     return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+# ------------------------------------------------------------ status export
+
+
+def export_status(con, days=14) -> dict:
+    """Small aggregate JSON for org-web (pushed to the status endpoint; no transcript text)."""
+    since = (dt.datetime.now(dt.UTC) - dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
+
+    def rows(by, **kw):
+        agg, sess, unpriced = usage_rows(con, by, since, service="claude-code", **kw)
+        out = []
+        for k, d in agg.items():
+            out.append(
+                {
+                    **dict(zip(by, k, strict=True)),
+                    "usd": round(d["main"] + d["sub"], 2),
+                    "main_usd": round(d["main"], 2),
+                    "subagent_usd": round(d["sub"], 2),
+                    "calls": d["calls"],
+                    "sessions": sess.get(k, 0),
+                }
+            )
+        return sorted(out, key=lambda r: -r["usd"])
+
+    q = con.execute(
+        "SELECT at, week_all, week_fable, resets FROM quota WHERE week_all IS NOT NULL ORDER BY at DESC LIMIT 1"
+    ).fetchone()
+    heavy = []
+    for r in con.execute(
+        f"SELECT coalesce(p.native_id, s.native_id), max(CASE WHEN s.kind != 'subagent'"
+        f" THEN u.input + u.cache_read + u.cache_write END) {FROM} WHERE u.ts >= ? AND s.service = 'claude-code'"
+        f" GROUP BY 1",
+        (since,),
+    ):
+        if (r[1] or 0) > OVER_CTX:
+            heavy.append({"session": r[0][:8], "max_ctx": r[1]})
+    ids = {h["session"] for h in heavy}
+    agg, _, _ = usage_rows(con, ["session"], since, service="claude-code")
+    top = sorted(agg.items(), key=lambda kv: -(kv[1]["main"] + kv[1]["sub"]))[:10]
+    return {
+        "generated_at": now(),
+        "window_days": days,
+        "prices": pricing.ASSUMED,
+        "by_day": rows(["day"]),
+        "by_project": rows(["project"])[:25],
+        "by_model": rows(["model"]),
+        "top_sessions": [
+            {
+                "session": k[0],
+                "usd": round(d["main"] + d["sub"], 2),
+                "subagent_usd": round(d["sub"], 2),
+                "ctx_over_300k": k[0] in ids,
+            }
+            for k, d in top
+        ],
+        "quota_latest": dict(q) if q else None,
+    }
