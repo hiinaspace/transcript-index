@@ -147,5 +147,9 @@ def run(con: sqlite3.Connection, only: set[str] | None = None, force: bool = Fal
             _mark(con, p, size, mtime, "agentsview")
             con.commit()
             _log(f"agentsview: {dict(c)}")
+    if want("quota"):
+        from .quota import ingest_history
+
+        _log(f"quota: {ingest_history(con)} new readings")
     _log("mapping:", dict(remap(con)))
     con.commit()

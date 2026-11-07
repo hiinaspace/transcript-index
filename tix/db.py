@@ -53,7 +53,17 @@ CREATE TABLE IF NOT EXISTS usage(
   ts TEXT,
   model TEXT,
   effort TEXT,
-  input INTEGER, cache_read INTEGER, cache_write INTEGER, output INTEGER, reasoning INTEGER
+  input INTEGER, cache_read INTEGER, cache_write INTEGER, output INTEGER, reasoning INTEGER,
+  turn_kind TEXT,             -- Claude Code: what started the turn (see wake.py); subagent calls = 'subagent'
+  turn INTEGER                -- turn index within the session
+);
+CREATE TABLE IF NOT EXISTS quota(
+  at TEXT PRIMARY KEY,        -- reading time (UTC iso)
+  week_all REAL, week_fable REAL,   -- % of weekly bars
+  resets TEXT,                -- bar reset as the UI reported it
+  week_start TEXT,            -- derived: resets - 7d (UTC iso)
+  codex_week REAL, codex_5h REAL,
+  raw TEXT
 );
 CREATE INDEX IF NOT EXISTS usage_ts ON usage(ts);
 CREATE INDEX IF NOT EXISTS usage_sid ON usage(sid);
@@ -82,6 +92,10 @@ def connect(path: Path | str = DEFAULT_DB, readonly: bool = False) -> sqlite3.Co
         con.execute("PRAGMA journal_mode=WAL")
         con.execute("PRAGMA synchronous=NORMAL")
         con.executescript(SCHEMA)
+        cols = {r[1] for r in con.execute("PRAGMA table_info(usage)")}
+        for c, t in (("turn_kind", "TEXT"), ("turn", "INTEGER")):
+            if c not in cols:
+                con.execute(f"ALTER TABLE usage ADD COLUMN {c} {t}")
     con.row_factory = sqlite3.Row
     return con
 
