@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "Save ChatGPT to tix",
+  "version": "0.1.0",
+  "description": "Save the open ChatGPT conversation to the local tix transcript index.",
+  "permissions": ["activeTab", "scripting", "nativeMessaging"],
+  "action": {"default_title": "Save ChatGPT to tix"},
+  "commands": {"_execute_action": {"description": "Save ChatGPT to tix"}},
+  "background": {"scripts": ["background.js"]},
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "tix-chatgpt@hiina.space",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {"required": ["none"]}
+    }
+  }
+}

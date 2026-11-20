@@ -1,0 +1,77 @@
+import json
+import os
+import struct
+import subprocess
+import sys
+
+from tix import db
+from tix.model import Msg, Session, write
+
+CID = "00000000-0000-4000-8000-000000000001"
+
+
+def native_save(database, payload):
+    body = json.dumps(payload).encode()
+    reply = subprocess.run(
+        [sys.executable, "-m", "tix.chatgpt_browser"],
+        env={**os.environ, "TIX_DB": str(database)},
+        input=struct.pack("=I", len(body)) + body,
+        capture_output=True,
+        check=True,
+    ).stdout
+    assert struct.unpack("=I", reply[:4])[0] == len(reply[4:])
+    return json.loads(reply[4:])
+
+
+def search(database, phrase, *options):
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "tix.cli",
+            "--db",
+            str(database),
+            "search",
+            phrase,
+            "--service",
+            "chatgpt",
+            *options,
+        ],
+        capture_output=True,
+        check=True,
+        text=True,
+    ).stdout
+
+
+def test_browser_snapshot_visible_in_tix_and_preserves_export(tmp_path):
+    database = tmp_path / "test.db"
+    with db.connect(database) as con:
+        exported = Session(f"chatgpt:{CID}", "chatgpt", "openai", "chatgpt-export", CID, "web")
+        exported.add(Msg(None, "assistant", "text", "original export evidence"))
+        write(con, exported)
+
+    payload = {
+        "version": 1,
+        "id": CID,
+        "title": "Fixture",
+        "messages": [
+            {"role": "user", "text": "my distinctive question"},
+            {"role": "assistant", "text": "a" * 21000 + "\noriginal reply tail"},
+        ],
+    }
+    assert native_save(database, payload) == {"ok": True, "messages": 2}
+    assert "1 sessions match" in search(database, "original reply tail")
+    assert "1 sessions match" in search(database, "my distinctive question", "--owner")
+    assert "0 sessions match" in search(database, "original reply tail", "--owner")
+
+    payload["messages"][1]["text"] = "changed reply tail"
+    assert native_save(database, payload)["ok"]
+    assert native_save(database, payload)["ok"]
+    assert "1 sessions match" in search(database, "changed reply tail")
+    assert "0 sessions match" in search(database, "original reply tail")
+
+    payload["id"] = "../other"
+    assert native_save(database, payload)["ok"] is False
+    assert "1 sessions match" in search(database, "original export evidence")
+    with db.connect(database, readonly=True) as con:
+        assert con.execute("SELECT count(*) FROM sessions").fetchone()[0] == 2

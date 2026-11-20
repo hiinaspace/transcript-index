@@ -64,3 +64,27 @@ Some text never counts. ChatGPT group chats label every message `user`, so autho
 ## Project mapping
 
 `tix ingest` re-runs the mapping each time from `~/org/tools/activity.py`'s `Mapper`. It looks at the session's cwd and touched paths first, then the agentsview project label, then project names S mentions in his own messages.
+
+## Save an open ChatGPT chat from Firefox
+
+This prototype saves the rendered turns of the active chat to tix on demand.
+It uses Firefox Native Messaging and writes to the existing local SQLite store.
+It captures text from the loaded branch. Attachment bytes, unloaded turns and
+original message timestamps require the official export. The browser snapshot
+uses its save time and lives in a separate row from any ZIP import of the same
+chat. Keep the SQLite store backed up to retain browser-only snapshots.
+
+1. From your permanent checkout, run `uv run python -m tix.chatgpt_browser --install`.
+   This registers a per-user Firefox helper that runs from this checkout.
+2. In Firefox's `about:debugging#/runtime/this-firefox`, choose **Load Temporary
+   Add-on** and select `firefox-chatgpt/manifest.json`. A temporary add-on lasts
+   until Firefox restarts.
+3. Open a saved chat at `chatgpt.com`, wait for its answer to finish, and click
+   **Save ChatGPT to tix** in the extensions menu. Pin it to the toolbar or
+   assign a keyboard shortcut through **Manage Extension Shortcuts**.
+   The toolbar badge shows **OK** after the database write. Hover for details.
+4. Run `uv run tix search "a phrase from the chat" --service chatgpt`.
+
+On Firefox Snap, the browser must be able to reach the host's Native Messaging
+portal or proxy. A **No such native application** or **Permission denied**
+tooltip can indicate a missing registration or portal approval.

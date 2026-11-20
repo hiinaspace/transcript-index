@@ -1,0 +1,140 @@
+"""Accept one user-requested Firefox capture over Native Messaging."""
+
+import datetime as dt
+import json
+import os
+import re
+import shlex
+import shutil
+import sqlite3
+import struct
+import sys
+from contextlib import closing
+from pathlib import Path
+from typing import BinaryIO
+
+from . import db
+from .model import Msg, Session, write
+
+EXTENSION_ID = "tix-chatgpt@hiina.space"
+HOST_NAME = "tix_chatgpt"
+MAX_BYTES = 16 * 1024 * 1024
+CHAT_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+
+
+def read_capture(stream: BinaryIO) -> Session:
+    header = stream.read(4)
+    if len(header) != 4:
+        raise ValueError("Missing capture size.")
+    size = struct.unpack("=I", header)[0]
+    if not 0 < size <= MAX_BYTES:
+        raise ValueError("Capture exceeds the 16 MiB limit.")
+    payload = stream.read(size)
+    if len(payload) != size:
+        raise ValueError("Incomplete capture.")
+    data = json.loads(payload)
+    if not isinstance(data, dict) or data.get("version") != 1:
+        raise ValueError("Unsupported capture format.")
+    chat_id, title, messages = (data.get(key) for key in ("id", "title", "messages"))
+    if not isinstance(chat_id, str) or not CHAT_ID.fullmatch(chat_id):
+        raise ValueError("Invalid ChatGPT conversation ID.")
+    if not isinstance(title, str) or not isinstance(messages, list):
+        raise ValueError("Invalid conversation title or messages.")
+
+    # Browser text is a separate snapshot keyed by the same native ID as the ZIP
+    # so a partial DOM capture can never replace a structured export.
+    chat_id = chat_id.lower()
+    title = title.strip().removesuffix(" | ChatGPT")
+    session = Session(
+        sid=f"chatgpt-browser:{chat_id}",
+        service="chatgpt",
+        vendor="openai",
+        source="chatgpt-browser",
+        native_id=chat_id,
+        kind="web",
+        title=title if title != "ChatGPT" else None,
+    )
+    captured_at = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%S")
+    for message in messages:
+        if not isinstance(message, dict):
+            raise ValueError("Invalid message.")
+        role, text = message.get("role"), message.get("text")
+        if role not in ("user", "assistant") or not isinstance(text, str):
+            raise ValueError("Invalid message role or text.")
+        session.add(Msg(captured_at, role, "text", text, owner=role == "user"))
+    if not any(message.owner for message in session.msgs):
+        raise ValueError("The snapshot has no user turns.")
+    return session
+
+
+def serve(path: str | Path, input_stream: BinaryIO, output_stream: BinaryIO) -> None:
+    try:
+        session = read_capture(input_stream)
+        with closing(db.connect(path)) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            previous = con.execute(
+                "SELECT role, text FROM messages WHERE sid=? ORDER BY seq", (session.sid,)
+            ).fetchall()
+            current = [(msg.role, msg.text) for msg in session.msgs]
+            if [tuple(row) for row in previous] != current:
+                write(con, session)
+        result = {"ok": True, "messages": len(session.msgs)}
+    except ValueError, RecursionError:
+        result = {"ok": False, "error": "Firefox sent an invalid or oversized capture."}
+    except OSError, sqlite3.Error:
+        result = {
+            "ok": False,
+            "error": "Could not write the tix database. Check its path and try again.",
+        }
+    encoded = json.dumps(result).encode()
+    output_stream.write(struct.pack("=I", len(encoded)) + encoded)
+    output_stream.flush()
+
+
+def main() -> None:
+    os.umask(0o077)
+    if sys.argv[1:] == ["--install"]:
+        install(Path.home() / ".mozilla" / "native-messaging-hosts")
+        return
+    serve(db.DEFAULT_DB, sys.stdin.buffer, sys.stdout.buffer)
+
+
+def install(directory: Path) -> None:
+    uv = shutil.which("uv")
+    if not uv:
+        raise SystemExit("uv is required to run the Firefox helper.")
+    root = Path(__file__).resolve().parent.parent
+    directory.mkdir(parents=True, exist_ok=True)
+    launcher = directory / HOST_NAME
+    command = [
+        uv,
+        "--directory",
+        str(root),
+        "run",
+        "--offline",
+        "--no-sync",
+        "-m",
+        "tix.chatgpt_browser",
+    ]
+    launcher.write_text("#!/bin/sh\nexec " + shlex.join(command) + "\n", encoding="utf-8")
+    launcher.chmod(0o700)
+    manifest = directory / f"{HOST_NAME}.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "name": HOST_NAME,
+                "description": "Save ChatGPT conversations to tix locally",
+                "path": str(launcher),
+                "type": "stdio",
+                "allowed_extensions": [EXTENSION_ID],
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    print(f"Registered Firefox native host at {manifest}")
+
+
+if __name__ == "__main__":
+    main()
