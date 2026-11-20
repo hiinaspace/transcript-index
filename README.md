@@ -82,7 +82,7 @@ chat. Keep the SQLite store backed up to retain browser-only snapshots.
 3. Open a saved chat at `chatgpt.com`, wait for its answer to finish, and click
    **Save ChatGPT to tix** in the extensions menu. Pin it to the toolbar or
    assign a keyboard shortcut through **Manage Extension Shortcuts**.
-   The toolbar badge shows **OK** after the database write. Hover for details.
+   The popup reports how many turns were saved or explains why the save failed.
 4. Run `uv run tix search "a phrase from the chat" --service chatgpt`.
 
 On Firefox Snap, the browser must be able to reach the host's Native Messaging

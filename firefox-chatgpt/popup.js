@@ -37,34 +37,35 @@ function captureConversation() {
   return {version: 1, id: match[1], title: document.title, messages};
 }
 
-browser.action.onClicked.addListener(async tab => {
-  const tabId = tab.id;
-  let label;
-  let badge;
+async function saveChat() {
+  const status = document.getElementById("status");
   try {
-    if (!tab.url || new URL(tab.url).origin !== "https://chatgpt.com" || tab.incognito) {
+    const [tab] = await browser.tabs.query({active: true, currentWindow: true});
+    if (!tab?.url || new URL(tab.url).origin !== "https://chatgpt.com" || tab.incognito) {
       throw new Error("Open a saved ChatGPT chat in a normal Firefox window.");
     }
     const [capture] = await browser.scripting.executeScript({
-      target: {tabId},
+      target: {tabId: tab.id},
       func: captureConversation,
     });
     if (!capture?.result) {
       throw new Error(capture?.error?.message || "Could not read the open ChatGPT conversation.");
     }
-    const saved = await browser.runtime.sendNativeMessage("tix_chatgpt", capture.result);
-    if (!saved.ok) {
-      throw new Error(saved.error);
+    status.textContent = "Writing to tix…";
+    let saved;
+    try {
+      saved = await browser.runtime.sendNativeMessage("tix_chatgpt", capture.result);
+    } catch (error) {
+      throw new Error("Firefox could not reach the tix helper. " + error.message);
     }
-    badge = "OK";
-    label = `Saved ${saved.messages} rendered turns to tix`;
+    if (!saved?.ok) {
+      throw new Error(saved?.error || "The tix helper did not confirm the save.");
+    }
+    const noun = saved.messages === 1 ? "turn" : "turns";
+    status.textContent = `Saved ${saved.messages} ${noun} to tix.`;
   } catch (error) {
-    badge = "!";
-    label = error.message;
+    status.textContent = `Save failed. ${error.message}`;
   }
-  // The tab may close while the native helper is writing.
-  await Promise.allSettled([
-    browser.action.setBadgeText({tabId, text: badge}),
-    browser.action.setTitle({tabId, title: label}),
-  ]);
-});
+}
+
+window.addEventListener("DOMContentLoaded", saveChat);
