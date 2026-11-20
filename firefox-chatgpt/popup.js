@@ -6,27 +6,46 @@ function captureConversation() {
   if (location.origin !== "https://chatgpt.com" || !match) {
     throw new Error("Open a saved chat on chatgpt.com first.");
   }
-  const main = document.querySelector("main");
-  if (!main) {
+  const transcript = document.querySelector('[data-thread-find-target="conversation"]') ||
+    document.querySelector("main");
+  if (!transcript) {
     throw new Error("ChatGPT hasn't loaded the conversation.");
   }
-  if (document.querySelector('[data-testid="stop-button"], [data-testid="fruitjuice-stop-button"]') ||
-      main.querySelector('.result-streaming, [data-is-streaming="true"]')) {
+  const stopButton = document.querySelector(
+    '[data-testid="stop-button"], [data-testid="fruitjuice-stop-button"], ' +
+    'form[data-chatgpt-composer] button[aria-label="Stop"]',
+  );
+  if (stopButton || transcript.querySelector('.result-streaming, [data-is-streaming="true"]')) {
     throw new Error("Wait for the reply to finish and save again.");
   }
 
+  // The Chat/Work layout uses search units instead of message author attributes.
+  let turns = transcript.querySelectorAll(
+    '[data-content-search-unit-key$=":user"], [data-content-search-unit-key$=":assistant"]',
+  );
+  if (!turns.length) {
+    turns = transcript.querySelectorAll(
+      '[data-chatgpt-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":assistant"]',
+    );
+  }
+  if (!turns.length) {
+    turns = transcript.querySelectorAll("[data-message-author-role]");
+  }
   const messages = [];
-  for (const turn of main.querySelectorAll("[data-message-author-role]")) {
-    const role = turn.dataset.messageAuthorRole;
+  for (const turn of turns) {
+    const searchKey = turn.dataset.contentSearchUnitKey || turn.dataset.chatgptSearchUnitKey;
+    const role = searchKey?.split(":").at(-1) || turn.dataset.messageAuthorRole;
     if (!["user", "assistant"].includes(role) || !turn.getClientRects().length) {
       continue;
     }
-    // ChatGPT wraps normal answer prose and code in Markdown containers.
-    const blocks = [...turn.querySelectorAll(".markdown")].filter(
-      node => !node.parentElement.closest(".markdown") && node.getClientRects().length,
+    const body = role === "user" ?
+      turn.querySelector('[data-user-message-bubble="true"]') || turn : turn;
+    const markdown = '.markdown, [data-markdown-text-style="assistant-message"]';
+    const blocks = [...body.querySelectorAll(markdown)].filter(
+      node => !node.parentElement.closest(markdown) && node.getClientRects().length,
     );
     const text = (blocks.length ? blocks.map(node => node.innerText).join("\n\n") :
-      turn.innerText).trim();
+      body.innerText).trim();
     if (text) {
       messages.push({role, text});
     }
