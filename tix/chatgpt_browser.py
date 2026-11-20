@@ -21,8 +21,33 @@ HOST_NAME = "tix_chatgpt"
 MAX_BYTES = 16 * 1024 * 1024
 CHAT_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 
+# Firefox outlives this file between reloads. Keep ChatGPT's layout conventions
+# here so the next click uses updated selectors without reinstalling the add-on.
+CAPTURE_RULES = {
+    "roots": '[data-thread-find-target="conversation"], [data-app-action-timeline-scroll], main',
+    "streaming": '[data-testid="stop-button"], [data-testid="fruitjuice-stop-button"], '
+    'form[data-chatgpt-composer] button[aria-label="Stop"], '
+    '.result-streaming, [data-is-streaming="true"]',
+    "turns": [
+        {
+            "role": "user",
+            "selector": '[data-user-message-bubble="true"], '
+            '[data-message-author-role="user"], [data-content-search-unit-key$=":user"], '
+            '[data-chatgpt-search-unit-key$=":user"], article[data-turn="user"]',
+            "body": '[data-user-message-bubble="true"], .whitespace-pre-wrap',
+        },
+        {
+            "role": "assistant",
+            "selector": '[data-markdown-text-style="assistant-message"], '
+            '[data-message-author-role="assistant"], [data-content-search-unit-key$=":assistant"], '
+            '[data-chatgpt-search-unit-key$=":assistant"], article[data-turn="assistant"]',
+            "body": '[data-markdown-text-style="assistant-message"], .markdown',
+        },
+    ],
+}
 
-def read_capture(stream: BinaryIO) -> Session:
+
+def read_request(stream: BinaryIO) -> dict:
     header = stream.read(4)
     if len(header) != 4:
         raise ValueError("Missing capture size.")
@@ -35,6 +60,10 @@ def read_capture(stream: BinaryIO) -> Session:
     data = json.loads(payload)
     if not isinstance(data, dict) or data.get("version") != 1:
         raise ValueError("Unsupported capture format.")
+    return data
+
+
+def parse_capture(data: dict) -> Session:
     chat_id, title, messages = (data.get(key) for key in ("id", "title", "messages"))
     if not isinstance(chat_id, str) or not CHAT_ID.fullmatch(chat_id):
         raise ValueError("Invalid ChatGPT conversation ID.")
@@ -69,16 +98,20 @@ def read_capture(stream: BinaryIO) -> Session:
 
 def serve(path: str | Path, input_stream: BinaryIO, output_stream: BinaryIO) -> None:
     try:
-        session = read_capture(input_stream)
-        with closing(db.connect(path)) as con, con:
-            con.execute("BEGIN IMMEDIATE")
-            previous = con.execute(
-                "SELECT role, text FROM messages WHERE sid=? ORDER BY seq", (session.sid,)
-            ).fetchall()
-            current = [(msg.role, msg.text) for msg in session.msgs]
-            if [tuple(row) for row in previous] != current:
-                write(con, session)
-        result = {"ok": True, "messages": len(session.msgs)}
+        request = read_request(input_stream)
+        if request.get("action") == "capture_rules":
+            result = {"ok": True, "rules": CAPTURE_RULES}
+        else:
+            session = parse_capture(request)
+            with closing(db.connect(path)) as con, con:
+                con.execute("BEGIN IMMEDIATE")
+                previous = con.execute(
+                    "SELECT role, text FROM messages WHERE sid=? ORDER BY seq", (session.sid,)
+                ).fetchall()
+                current = [(msg.role, msg.text) for msg in session.msgs]
+                if [tuple(row) for row in previous] != current:
+                    write(con, session)
+            result = {"ok": True, "messages": len(session.msgs)}
     except ValueError, RecursionError:
         result = {"ok": False, "error": "Firefox sent an invalid or oversized capture."}
     except OSError, sqlite3.Error:

@@ -75,3 +75,11 @@ def test_browser_snapshot_visible_in_tix_and_preserves_export(tmp_path):
     assert "1 sessions match" in search(database, "original export evidence")
     with db.connect(database, readonly=True) as con:
         assert con.execute("SELECT count(*) FROM sessions").fetchone()[0] == 2
+
+
+def test_capture_rules_request_does_not_open_the_database(tmp_path):
+    database = tmp_path / "test.db"
+    reply = native_save(database, {"version": 1, "action": "capture_rules"})
+    assert reply["ok"]
+    assert {rule["role"] for rule in reply["rules"]["turns"]} == {"user", "assistant"}
+    assert not database.exists()

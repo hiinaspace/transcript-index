@@ -69,6 +69,8 @@ Some text never counts. ChatGPT group chats label every message `user`, so autho
 
 This prototype saves the rendered turns of the active chat to tix on demand.
 It uses Firefox Native Messaging and writes to the existing local SQLite store.
+The add-on reads the helper's capture rules on each click, so selector-only
+updates to the helper take effect without reloading Firefox.
 It captures text from the loaded branch. Attachment bytes, unloaded turns and
 original message timestamps require the official export. The browser snapshot
 uses its save time and lives in a separate row from any ZIP import of the same
