@@ -285,10 +285,10 @@ def search_sessions(con, q: str, mode: str, where: list[str], args: list, scan: 
 def title_matches(con, q: str, swhere: list[str], sargs: list, skip: set, n: int = 3) -> list:
     """Sessions whose title contains the query as a contiguous phrase. Titles are not in the FTS
     table; these are listed after the ranked hits and never displace one."""
-    toks = _tokens(q)
-    if not toks:
+    phrase = " ".join(q.lower().split())
+    if not re.search(r"\w", phrase):
         return []
-    esc = " ".join(toks).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    esc = phrase.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     rows = con.execute(
         "SELECT s.sid, s.service, s.title, s.project, s.started FROM sessions s"
         f" WHERE {' AND '.join(["lower(s.title) LIKE ? ESCAPE '\\'", *swhere])}"
@@ -386,7 +386,7 @@ def cmd_search(a):
         title = (r["title"] or "").replace("\n", " ")[:70]
         print(f"{(r['ts'] or '')[:10]}  {r['service']:<13} {r['project'] or '-':<22} {title}")
         print(f"    {r['sid']} {r['seq']}  [{who}/{r['kind']}, {d['hits']} hit(s)]")
-        print("    " + " ".join((r["snip"] or "").split())[:400])
+        print("    " + _plain(" ".join((r["snip"] or "").split()))[:400])
         print()
     if titles:
         print("title contains the phrase (not ranked above):")
@@ -395,6 +395,11 @@ def cmd_search(a):
             print(
                 f"{(r['started'] or '')[:10]}  {r['service']:<13} {r['project'] or '-':<22} {title}\n    {r['sid']}"
             )
+
+
+def _plain(text: str) -> str:
+    """Terminal-safe: control characters (other than newline and tab) shown as \\xNN."""
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f\x9b]", lambda m: f"\\x{ord(m.group()):02x}", text or "")
 
 
 def cmd_context(a):
@@ -409,23 +414,29 @@ def cmd_context(a):
     if a.no_tools:
         where.append("(kind IN ('text', 'thinking', 'notice') OR seq = ?)")
         args.append(a.seq)
-    rows = con.execute(
-        f"SELECT seq, ts, role, kind, owner, text FROM messages WHERE {' AND '.join(where)} ORDER BY seq",
-        args,
-    ).fetchall()
+    rows = [
+        dict(r)
+        for r in con.execute(
+            f"SELECT seq, ts, role, kind, owner, text FROM messages WHERE {' AND '.join(where)} ORDER BY seq",
+            args,
+        )
+    ]
+    if not any(r["seq"] == a.seq for r in rows):
+        sys.exit(f"context: session {a.sid!r} has no message {a.seq}")
+    for r in rows:
+        text = r["text"] or ""
+        r["more_chars"] = max(0, len(text) - a.chars)
+        r["text"] = text[: a.chars]
     if a.jsonl:
         for r in rows:
-            print(json.dumps({"sid": a.sid, **dict(r)}, ensure_ascii=False))
+            print(json.dumps({"sid": a.sid, **r}, ensure_ascii=False))
         return
     print(
-        f"{s['sid']}  {s['service']}  {s['project'] or '-'}  {(s['started'] or '')[:16]}  {(s['title'] or '')[:80]!r}\n"
+        f"{s['sid']}  {s['service']}  {s['project'] or '-'}  {(s['started'] or '')[:16]}  {_plain(s['title'] or '')[:80]!r}\n"
     )
     for r in rows:
         who = "S" if r["owner"] else r["role"]
-        text = r["text"] or ""
-        cut = text[: a.chars] + (
-            f" …[{len(text) - a.chars} more chars]" if len(text) > a.chars else ""
-        )
+        cut = _plain(r["text"]) + (f" …[{r['more_chars']} more chars]" if r["more_chars"] else "")
         mark = ">>" if r["seq"] == a.seq else "  "
         print(f"{mark} [{r['seq']}] {(r['ts'] or '')[:16]} {who}/{r['kind']}\n{cut}\n")
 
@@ -548,12 +559,11 @@ def main(argv=None):
     s.set_defaults(f=cmd_wakes)
 
     s = sub.add_parser(
-        "search", help="ranked search across all services: phrase, then all words, then any word"
+        "search",
+        help="search all services: any of the words, bm25 order (--all, --exact are stricter)",
     )
     s.add_argument("phrase", nargs="?")
-    s.add_argument(
-        "--exact", action="store_true", help="exact phrase only (the pre-ladder behaviour)"
-    )
+    s.add_argument("--exact", action="store_true", help="exact phrase in a message")
     s.add_argument("--all", action="store_true", help="every word must appear in the message")
     s.add_argument("--raw", action="store_true", help="pass FTS5 query syntax through")
     s.add_argument("--project", help="only sessions mapped to this project")

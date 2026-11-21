@@ -168,7 +168,12 @@ def test_search_modes(tmp_path, capsys):
     cli.main(["--db", dbp, "context", "x:phrase", "1", "-B", "1", "-A", "1"])
     out = capsys.readouterr().out
     assert "before" in out and ">> [1]" in out and "after" in out
+    cli.main(["--db", dbp, "context", "x:phrase", "1", "--chars", "5", "--jsonl"])
+    assert all(len(json.loads(x)["text"]) <= 5 for x in capsys.readouterr().out.splitlines())
+    assert cli._plain("a\x1b[2Jb\nc") == "a\\x1b[2Jb\nc"
     import pytest
 
     with pytest.raises(SystemExit):
         cli.main(["--db", dbp, "search", "mech", "--project", "p", "--recent"])
+    with pytest.raises(SystemExit):
+        cli.main(["--db", dbp, "context", "x:phrase", "9"])
