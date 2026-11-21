@@ -111,47 +111,64 @@ def test_parse_reset():
     assert d == dt.datetime(2026, 11, 11, 8, 59, tzinfo=dt.UTC)
 
 
-def test_search_ladder_tiers(tmp_path):
+def test_search_modes(tmp_path, capsys):
     from tix import cli
 
     con = db.connect(tmp_path / "t.db")
     con.row_factory = __import__("sqlite3").Row
     rows = [
-        ("x:phrase", "notes", "we rebuilt the mech viewer toggle today"),
-        ("x:all", "notes", "the toggle in the viewer, for the mech"),
-        ("x:any", "notes", "a viewer for something else"),
-        ("x:title", "Mech viewer toggle", "unrelated body text"),
-        ("x:none", "notes", "nothing relevant"),
+        ("x:phrase", "notes", "we rebuilt the mech viewer toggle today", 1),
+        ("x:all", "notes", "the toggle in the viewer, for the mech", 0),
+        ("x:any", "notes", "a viewer for something else", 0),
+        ("x:title", "Mech viewer toggle", "unrelated body text", 0),
+        ("x:loose", "Blueprint viewer_toggle mechanism", "unrelated body text", 0),
+        ("x:none", "notes", "nothing relevant", 0),
     ]
-    for i, (sid, title, text) in enumerate(rows):
+    for i, (sid, title, text, owner) in enumerate(rows):
         con.execute(
             "INSERT INTO sessions(sid, service, vendor, source, title, started) VALUES (?,?,?,?,?,?)",
             (sid, "x", "other", "test", title, f"2026-01-0{i + 1}"),
         )
-        con.execute(
-            "INSERT INTO messages(sid, seq, role, kind, text) VALUES (?,?,?,?,?)",
-            (sid, 0, "user", "text", text),
-        )
+        for seq, body in enumerate(["before", text, "after"]):
+            con.execute(
+                "INSERT INTO messages(sid, seq, role, kind, text, owner, ts) VALUES (?,?,?,?,?,?,?)",
+                (sid, seq, "user", "text", body, owner, f"2026-01-0{i + 1}T00:0{seq}"),
+            )
     con.commit()
-    got = {
-        d["r"]["sid"]: d["tier"]
-        for d in cli.search_sessions(con, "mech viewer toggle", "ladder", [], [], 2000, 20)
-    }
-    assert got == {
-        "x:title": "title",
-        "x:phrase": "phrase",
-        "x:all": "all-words",
-        "x:any": "any-word",
-    }
-    order = [
-        d["r"]["sid"]
-        for d in cli.search_sessions(con, "mech viewer toggle", "ladder", [], [], 2000, 20)
+
+    def sids(mode, where=(), args=()):
+        return [
+            d["r"]["sid"]
+            for d in cli.search_sessions(
+                con, "mech viewer toggle", mode, list(where), list(args), 2000
+            )
+        ]
+
+    assert set(sids("any-word")) == {"x:phrase", "x:all", "x:any"}
+    assert sids("any-word")[0] in ("x:phrase", "x:all")  # all three words outrank one
+    assert set(sids("all-words")) == {"x:phrase", "x:all"}
+    assert sids("phrase") == ["x:phrase"]  # --exact is message-only: no title rows
+    assert sids("any-word", ["m.owner = 1"]) == ["x:phrase"]
+    assert sids("raw") == ["x:phrase", "x:all"] or set(sids("raw")) == {"x:phrase", "x:all"}
+    hit = cli.search_sessions(con, "mech viewer toggle", "phrase", [], [], 2000)[0]
+    assert hit["r"]["seq"] == 1
+    # titles: contiguous phrase only, `_` is literal, never a session already shown
+    assert [r["sid"] for r in cli.title_matches(con, "mech viewer toggle", [], [], set())] == [
+        "x:title"
     ]
-    assert order == ["x:title", "x:phrase", "x:all", "x:any"]
-    exact = [
-        d["r"]["sid"]
-        for d in cli.search_sessions(con, "mech viewer toggle", "phrase", [], [], 2000, 20)
-    ]
-    assert exact == ["x:title", "x:phrase"]
-    # stops descending once n sessions are found
-    assert len(cli.search_sessions(con, "mech viewer toggle", "ladder", [], [], 2000, 2)) == 2
+    assert cli.title_matches(con, "mech viewer toggle", [], [], {"x:title"}) == []
+    con.close()
+
+    dbp = str(tmp_path / "t.db")
+    cli.main(["--db", dbp, "search", "mech viewer toggle", "--owner"])
+    out = capsys.readouterr().out
+    assert "x:phrase 1" in out and "x:title" not in out  # no title rows under a message filter
+    cli.main(["--db", dbp, "search", "mech viewer toggle"])
+    assert "x:title" in capsys.readouterr().out
+    cli.main(["--db", dbp, "context", "x:phrase", "1", "-B", "1", "-A", "1"])
+    out = capsys.readouterr().out
+    assert "before" in out and ">> [1]" in out and "after" in out
+    import pytest
+
+    with pytest.raises(SystemExit):
+        cli.main(["--db", dbp, "search", "mech", "--project", "p", "--recent"])

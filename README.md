@@ -15,7 +15,8 @@ parses them as JSON and never executes anything from them.
 uv run tix ingest                 # idempotent; re-parses only changed live logs
 uv run tix usage                  # token spend by project and model, last 14 days
 uv run tix usage --weekly --by service,model --since 2026-08-01
-uv run tix search "self-matching pgrep"          # ranked: phrase, then all words, then any word
+uv run tix search "self-matching pgrep"          # any of the words, bm25 order; --all for every word
+uv run tix context SID SEQ                       # the exchange around a hit (SID and SEQ are printed per hit)
 uv run tix search "self-matching pgrep" --exact  # exact phrase only
 uv run tix search --project org-web --recent     # that project's newest sessions
 uv run tix search "duckdb fts" --service chatgpt,codex --owner
