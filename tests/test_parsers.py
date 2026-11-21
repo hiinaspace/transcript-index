@@ -109,3 +109,49 @@ def test_parse_reset():
 
     d = parse_reset("Nov 11, 1:59am (America/Denver)", dt.datetime(2026, 11, 7, tzinfo=dt.UTC))
     assert d == dt.datetime(2026, 11, 11, 8, 59, tzinfo=dt.UTC)
+
+
+def test_search_ladder_tiers(tmp_path):
+    from tix import cli
+
+    con = db.connect(tmp_path / "t.db")
+    con.row_factory = __import__("sqlite3").Row
+    rows = [
+        ("x:phrase", "notes", "we rebuilt the mech viewer toggle today"),
+        ("x:all", "notes", "the toggle in the viewer, for the mech"),
+        ("x:any", "notes", "a viewer for something else"),
+        ("x:title", "Mech viewer toggle", "unrelated body text"),
+        ("x:none", "notes", "nothing relevant"),
+    ]
+    for i, (sid, title, text) in enumerate(rows):
+        con.execute(
+            "INSERT INTO sessions(sid, service, vendor, source, title, started) VALUES (?,?,?,?,?,?)",
+            (sid, "x", "other", "test", title, f"2026-01-0{i + 1}"),
+        )
+        con.execute(
+            "INSERT INTO messages(sid, seq, role, kind, text) VALUES (?,?,?,?,?)",
+            (sid, 0, "user", "text", text),
+        )
+    con.commit()
+    got = {
+        d["r"]["sid"]: d["tier"]
+        for d in cli.search_sessions(con, "mech viewer toggle", "ladder", [], [], 2000, 20)
+    }
+    assert got == {
+        "x:title": "title",
+        "x:phrase": "phrase",
+        "x:all": "all-words",
+        "x:any": "any-word",
+    }
+    order = [
+        d["r"]["sid"]
+        for d in cli.search_sessions(con, "mech viewer toggle", "ladder", [], [], 2000, 20)
+    ]
+    assert order == ["x:title", "x:phrase", "x:all", "x:any"]
+    exact = [
+        d["r"]["sid"]
+        for d in cli.search_sessions(con, "mech viewer toggle", "phrase", [], [], 2000, 20)
+    ]
+    assert exact == ["x:title", "x:phrase"]
+    # stops descending once n sessions are found
+    assert len(cli.search_sessions(con, "mech viewer toggle", "ladder", [], [], 2000, 2)) == 2

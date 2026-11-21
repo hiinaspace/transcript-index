@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import re
 import sqlite3
 import sys
 from collections import defaultdict
@@ -165,18 +166,183 @@ def cmd_wakes(a):
     report.wakes(con, _since(a), a.until, a.session, a.min_cost, a.calls)
 
 
-def _fts_query(q: str, raw: bool) -> str:
-    if raw:
-        return q
-    return '"' + q.replace('"', '""') + '"'
+_STOP = frozenset(
+    [
+        "a",
+        "an",
+        "the",
+        "and",
+        "or",
+        "but",
+        "if",
+        "of",
+        "in",
+        "on",
+        "at",
+        "to",
+        "for",
+        "from",
+        "by",
+        "with",
+        "about",
+        "as",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "it",
+        "its",
+        "this",
+        "that",
+        "i",
+        "you",
+        "we",
+        "they",
+        "my",
+        "your",
+        "our",
+        "there",
+        "here",
+        "some",
+        "so",
+        "not",
+        "do",
+        "does",
+        "did",
+        "have",
+        "has",
+        "had",
+        "will",
+        "would",
+        "can",
+        "could",
+        "should",
+        "think",
+        "also",
+        "just",
+        "like",
+        "which",
+        "what",
+        "when",
+        "where",
+        "who",
+        "how",
+        "than",
+        "then",
+        "other",
+        "another",
+        "earlier",
+        "previous",
+        "thread",
+        "session",
+    ]
+)
+TIERS = ("title", "phrase", "all-words", "any-word")
+
+
+def _tokens(q: str) -> list[str]:
+    return list(dict.fromkeys(re.findall(r"\w+", q.lower())))
+
+
+def _fts_tiers(q: str, mode: str) -> list[tuple[str, str]]:
+    """(tier, FTS5 MATCH string) in the order results are shown.
+
+    Default is a ladder: exact phrase, then every word, then any word (bm25 within each). A
+    backtest on 115 real queries (org reports/agent-retrieval) found the right session in the
+    top 10 for 29% with phrase-only and 83% with the ladder.
+    """
+    if mode == "raw":
+        return [("phrase", q)]
+    phrase = '"' + q.replace('"', '""') + '"'
+    toks = _tokens(q)
+    if mode == "phrase" or len(toks) < 2:
+        return [("phrase", phrase)]
+    content = [t for t in toks if t not in _STOP] or toks
+    quoted = lambda ts: ['"' + t + '"' for t in ts]  # noqa: E731
+    return [
+        ("phrase", phrase),
+        ("all-words", " ".join(quoted(toks))),
+        ("any-word", " OR ".join(quoted(content))),
+    ]
+
+
+def search_sessions(
+    con, q: str, mode: str, where: list[str], args: list, scan: int, n: int
+) -> list[dict]:
+    """Best hit per session, tier by tier; stops descending once n sessions are found."""
+    per: dict[str, dict] = {}
+    # titles are not in the FTS table; a phrase that is (part of) a session title ranks first
+    toks = _tokens(q)
+    if mode != "raw" and toks:
+        twhere = [w for w in where if w.startswith("s.")]
+        targs = args[: sum(w.count("?") for w in twhere)]
+        cond = " AND ".join(["lower(s.title) LIKE ?"] * len(toks) + twhere)
+        for r in con.execute(
+            "SELECT s.sid, s.service, s.title, s.project, s.started AS ts, 'title' AS role, 'title' AS kind,"
+            f" 0 AS owner, s.title AS snip FROM sessions s WHERE {cond} ORDER BY s.started DESC LIMIT ?",
+            [*[f"%{t}%" for t in toks], *targs, n],
+        ):
+            per[r["sid"]] = {"r": r, "hits": 1, "tier": "title"}
+    sql = (
+        "SELECT m.sid, s.service, s.title, s.project, m.ts, m.role, m.kind, m.owner,"
+        " snippet(fts, 0, '«', '»', '…', 14) AS snip"
+        " FROM fts JOIN messages m ON m.id = fts.rowid JOIN sessions s ON s.sid = m.sid"
+        f" WHERE {' AND '.join(['fts MATCH ?', *where])} ORDER BY rank LIMIT ?"
+    )
+    for tier, match in _fts_tiers(q, mode):
+        if tier != "phrase" and len(per) >= n:
+            break
+        for r in con.execute(sql, [match, *args, scan]):
+            d = per.get(r["sid"])
+            if d is None:
+                per[r["sid"]] = {"r": r, "hits": 1, "tier": tier}
+            elif d["tier"] == tier:
+                d["hits"] += 1
+    return list(per.values())
+
+
+def _recent(con, a):
+    """`tix search --project P --recent`: that project's newest sessions, no text needed.
+    Resolves "the other thread" pointers, which carry no topic words (38% of S's in the backtest)."""
+    where, args = (
+        ["s.project = ?", "coalesce(s.kind, '') NOT IN ('subagent', 'exec', 'sdk', 'automated')"],
+        [a.project],
+    )
+    if a.service:
+        where.append("s.service IN (" + ",".join(["?"] * len(a.service.split(","))) + ")")
+        args += a.service.split(",")
+    rows = con.execute(
+        f"SELECT sid, service, title, started, ended, n_msgs FROM sessions s WHERE {' AND '.join(where)}"
+        " ORDER BY started DESC LIMIT ?",
+        [*args, a.n],
+    ).fetchall()
+    for r in rows:
+        if a.jsonl:
+            print(json.dumps(dict(r), ensure_ascii=False))
+        else:
+            title = (r["title"] or "").replace("\n", " ")[:80]
+            print(
+                f"{(r['started'] or '')[:16]}  {r['service']:<13} {r['n_msgs'] or 0:>5} msgs  {title}\n    {r['sid']}"
+            )
 
 
 def cmd_search(a):
     con = db.connect(a.db, readonly=True)
-    where, args = ["fts MATCH ?"], [_fts_query(a.phrase, a.raw)]
-    if a.service:
+    if a.recent:
+        if not a.project:
+            sys.exit("search: --recent needs --project")
+        return _recent(con, a)
+    if not a.phrase:
+        sys.exit("search: give a phrase, or --project P --recent")
+    where, args = [], []
+    if a.service:  # s.* filters first: the title tier reuses them
         where.append("s.service IN (" + ",".join(["?"] * len(a.service.split(","))) + ")")
         args += a.service.split(",")
+    if a.project:
+        where.append("s.project = ?")
+        args.append(a.project)
     if a.owner:
         where.append("m.owner = 1")
     if a.no_tools:
@@ -184,37 +350,31 @@ def cmd_search(a):
     if a.since:
         where.append("m.ts >= ?")
         args.append(a.since)
-    q = (
-        "SELECT m.sid, s.service, s.title, s.project, m.ts, m.role, m.kind, m.owner,"
-        " snippet(fts, 0, '«', '»', '…', 14) AS snip"
-        " FROM fts JOIN messages m ON m.id = fts.rowid JOIN sessions s ON s.sid = m.sid"
-        f" WHERE {' AND '.join(where)} ORDER BY rank LIMIT ?"
-    )
+    mode = "raw" if a.raw else ("phrase" if a.exact else "ladder")
     try:
-        rows = con.execute(q, [*args, a.scan]).fetchall()
+        found = search_sessions(con, a.phrase, mode, where, args, a.scan, a.n)
     except sqlite3.OperationalError as e:
         sys.exit(f"search: {e} (use --raw for FTS5 syntax)")
-    per: dict[str, dict] = {}
-    for r in rows:
-        d = per.setdefault(r["sid"], {"r": r, "hits": 0})
-        d["hits"] += 1
-    shown = list(per.values())[: a.n]
+    shown = found[: a.n]
     if a.jsonl:
         for d in shown:
-            r = d["r"]
-            print(json.dumps({**dict(r), "hits": d["hits"]}, ensure_ascii=False))
+            print(
+                json.dumps(
+                    {**dict(d["r"]), "hits": d["hits"], "tier": d["tier"]}, ensure_ascii=False
+                )
+            )
         return
-    by_svc: dict[str, int] = {}
-    for d in per.values():
-        by_svc[d["r"]["service"]] = by_svc.get(d["r"]["service"], 0) + 1
-    svc = ", ".join(f"{k} {v}" for k, v in sorted(by_svc.items(), key=lambda kv: -kv[1]))
-    print(f"{len(per)} sessions match {a.phrase!r} ({svc}); showing {len(shown)}, best hit each\n")
+    by_tier = {t: sum(1 for d in found if d["tier"] == t) for t in TIERS}
+    tiers = ", ".join(f"{t} {c}" for t, c in by_tier.items() if c)
+    print(
+        f"{len(found)} sessions match {a.phrase!r} ({tiers or 'none'}); showing {len(shown)}, best hit each\n"
+    )
     for d in shown:
         r = d["r"]
         who = "S" if r["owner"] else r["role"]
         title = (r["title"] or "").replace("\n", " ")[:70]
         print(f"{(r['ts'] or '')[:10]}  {r['service']:<13} {r['project'] or '-':<22} {title}")
-        print(f"    {r['sid']}  [{who}/{r['kind']}, {d['hits']} hit(s)]")
+        print(f"    {r['sid']}  [{d['tier']}: {who}/{r['kind']}, {d['hits']} hit(s)]")
         print("    " + " ".join((r["snip"] or "").split()))
         print()
 
@@ -336,9 +496,18 @@ def main(argv=None):
     s.add_argument("--calls", action="store_true", help="with a session: list every call")
     s.set_defaults(f=cmd_wakes)
 
-    s = sub.add_parser("search", help="full-text phrase search across all services")
-    s.add_argument("phrase")
+    s = sub.add_parser(
+        "search", help="ranked search across all services: phrase, then all words, then any word"
+    )
+    s.add_argument("phrase", nargs="?")
+    s.add_argument(
+        "--exact", action="store_true", help="exact phrase only (the pre-ladder behaviour)"
+    )
     s.add_argument("--raw", action="store_true", help="pass FTS5 query syntax through")
+    s.add_argument("--project", help="only sessions mapped to this project")
+    s.add_argument(
+        "--recent", action="store_true", help="with --project: list its newest sessions, no phrase"
+    )
     s.add_argument("--service", help="comma list, e.g. chatgpt,codex")
     s.add_argument("--owner", action="store_true", help="only S's own typed messages")
     s.add_argument("--no-tools", action="store_true", help="skip tool calls/results")
