@@ -538,3 +538,31 @@ def test_util_dash_when_mostly_idle():
     assert util.util_ratio(b) == 1.0
     b["inference"], b["wait_s_long"] = 10.0, 90.0
     assert util.util_ratio(b, 100.0) == 1.0
+
+
+def test_intervals_export(tmp_path, capsys):
+    p = str(tmp_path / "t.db")
+    con = db.connect(p)
+    write(con, _session())
+    write(con, _session("claude-code:agent-a1", "claude-code:S1"))
+    con.commit()
+    con.close()
+    out = tmp_path / "iv.json"
+    cli.main(["--db", p, *_util_args(["--intervals", str(out)])])
+    doc = json.loads(out.read_text())
+    assert doc["window"]["since_epoch"] < doc["window"]["until_epoch"]
+    assert [t["sid"] for t in doc["threads"]] == ["claude-code:S1", "claude-code:agent-a1"]
+    allowed = {*util.STATES, "wait_s"} - {"wait_s_short", "wait_s_long"}
+    for t in doc["threads"]:
+        assert t["service"] == "claude-code" and t["root"] == "claude-code:S1"
+        iv = t["intervals"]
+        assert iv[0][0] == t["t0"] and iv[-1][1] == t["t1"]
+        for (a, b, state, nm), nxt in zip(iv, iv[1:] + [None], strict=True):
+            assert b > a and state in allowed
+            if nxt:
+                assert nxt[0] == b and (nxt[2], nxt[3]) != (state, nm)  # contiguous and merged
+    assert [x[2:] for x in doc["threads"][0]["intervals"]] == [
+        ["inference", "m1"],
+        ["tool", "Bash"],
+        ["wait_s", "S message"],
+    ]

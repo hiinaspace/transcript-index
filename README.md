@@ -91,3 +91,23 @@ inference / (inference + tool + subagent + wait_background).
 Limits: Claude Code records no permission-prompt waits, so they sit inside the tool span. Codex has
 no background-job or child-link records, so only inference, tools (by `call_id`) and waits exist
 there; `wait_agent` counts as waiting on a subagent.
+
+### Interval export (`tix util --intervals OUT.json`)
+
+One JSON document with every selected thread's exclusive partition, for Gantt renderers:
+
+```
+{"window": {"since": ISO, "until": ISO, "since_epoch": s, "until_epoch": s, "long_wait_s": 1800},
+ "threads": [{"sid", "parent", "root", "kind", "service", "project", "title",
+              "t0": epoch_s, "t1": epoch_s,
+              "intervals": [[t0_epoch_s, t1_epoch_s, state, name], ...]}]}
+```
+
+- Threads are sorted by `(root, t0)`; `parent` and `root` are session ids, `parent` is null for a root
+  (a subagent whose parent is outside the selection is still tagged with its real parent sid).
+- Intervals tile `[t0, t1]` exactly (contiguous, no overlaps), clipped to the window, in epoch seconds
+  (ms precision). Consecutive intervals with the same state and name are merged.
+- `state` is one of `inference` (name = model), `tool` (tool name), `subagent` (a synchronous Agent
+  call), `wait_background` (wait name), `wait_s` (waiting on S; every length, split it with
+  `long_wait_s` yourself if wanted), `wait_other`, `harness` (name = what preceded it), `gap`.
+- `title` is included; the file stays on this machine.

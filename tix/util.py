@@ -252,6 +252,44 @@ def load_threads(
 MIN_OWN_SHARE = 0.05
 
 
+def intervals_doc(threads: list[dict], lo: float, hi: float, long_wait: float) -> dict:
+    """The exclusive partition of every thread, for renderers. States: inference, tool,
+    subagent, wait_background, wait_s, wait_other, harness, gap."""
+    out = []
+    for t in sorted(threads, key=lambda t: (t["root"], t["t0"], t["sid"])):
+        merged: list[list] = []
+        for a, b, st, nm in t["segs"]:
+            st = "wait_s" if st.startswith("wait_s") else st
+            if merged and merged[-1][2] == st and merged[-1][3] == nm and merged[-1][1] == a:
+                merged[-1][1] = b
+            else:
+                merged.append([a, b, st, nm])
+        out.append(
+            {
+                "sid": t["sid"],
+                "parent": t["parent"],
+                "root": t["root"],
+                "kind": t["kind"],
+                "service": t["sid"].split(":", 1)[0],
+                "project": t["project"],
+                "title": t["title"],
+                "t0": round(t["t0"], 3),
+                "t1": round(t["t0"] + t["wall"], 3),
+                "intervals": [[round(a, 3), round(b, 3), st, nm] for a, b, st, nm in merged],
+            }
+        )
+    return {
+        "window": {
+            "since": iso(lo),
+            "until": iso(hi),
+            "since_epoch": lo,
+            "until_epoch": hi,
+            "long_wait_s": long_wait,
+        },
+        "threads": out,
+    }
+
+
 def util_ratio(b: dict[str, float], wall: float | None = None) -> float | None:
     """inference / (inference + tool + subagent + wait_background). With wall given, None
     when that own-turn time is under 5% of it: the thread was mostly idle, the ratio is noise."""
@@ -401,6 +439,21 @@ def run(a, con: sqlite3.Connection) -> int:
             " (sessions parsed before spans existed need `tix ingest --respan`)",
             file=sys.stderr,
         )
+        return 0
+    if a.intervals or a.trace:
+        if a.intervals:
+            with open(a.intervals, "w") as f:
+                json.dump(intervals_doc(threads, lo, hi, long_wait), f, separators=(",", ":"))
+            print(f"{len(threads)} threads -> {a.intervals}", file=sys.stderr)
+        if a.trace:
+            from . import trace
+
+            try:
+                n = trace.write(a.trace, threads, lo, hi, a.trace_max_events)
+            except trace.TooBig as e:
+                print(e, file=sys.stderr)
+                return 2
+            print(f"{n} trace events -> {a.trace}", file=sys.stderr)
         return 0
     rows = aggregate(threads, a.by)
     if a.json:

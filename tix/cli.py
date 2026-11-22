@@ -636,6 +636,11 @@ def main(argv=None):
     )
     s.add_argument("--no-titles", action="store_true")
     s.add_argument("--json", action="store_true", help="one JSON object per row, seconds")
+    s.add_argument(
+        "--intervals", metavar="OUT.json", help="write every thread's exclusive intervals"
+    )
+    s.add_argument("--trace", metavar="OUT.json", help="write a Chrome/Perfetto trace of raw spans")
+    s.add_argument("--trace-max-events", type=int, default=300_000)
     s.set_defaults(f=cmd_util)
 
     s = sub.add_parser("stats")
