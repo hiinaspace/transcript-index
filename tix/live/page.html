@@ -18,6 +18,7 @@ h1{font-size:15px;margin:0;font-weight:600}
 .card.need{border-color:var(--wait_s);box-shadow:0 0 0 1px #ff5c8a55}
 .card h2{margin:0;padding:9px 14px;font-size:14px;font-weight:600;display:flex;gap:10px;align-items:baseline;border-bottom:1px solid var(--grid);white-space:nowrap}
 .card h2 .sid{color:var(--mute);font-weight:400;font-size:11px;font-family:ui-monospace,monospace}
+.card h2 .src{color:var(--mute);font-weight:400;font-size:11px;border:1px solid var(--grid);border-radius:8px;padding:0 6px;cursor:help}
 .card h2 .age{margin-left:auto;color:var(--mute);font-weight:400;font-size:11px}
 .cols,.lane{display:grid;grid-template-columns:120px 200px minmax(120px,1fr) 92px;column-gap:12px;align-items:center;padding:0 14px}
 .cols{height:22px;color:var(--mute);font-size:11px;background:var(--card2);border-bottom:1px solid var(--grid)}
@@ -384,9 +385,9 @@ function laneEl(a){
 }
 function cardEl(sd){
   const c=document.createElement("div");c.className="card";
-  c.innerHTML=`<h2><span class="label"></span><span class="sid"></span><span class="age"></span></h2>
+  c.innerHTML=`<h2><span class="label"></span><span class="sid"></span><span class="src" hidden title="Inferred from transcript files (tix live tail), not hooks. A tool starts when its record was written; permission prompts are not visible, so they show as a running tool.">transcript</span><span class="age"></span></h2>
   <div class="cols"><span></span><span>agent</span><span class="axis"><span class="a0"></span><span class="a1"></span><span class="a2"></span><span>now</span></span><span class="sh">inference / tool</span></div><div class="lanes"></div>`;
-  return {el:c,lanes:new Map(),label:c.querySelector(".label"),sid:c.querySelector(".sid"),age:c.querySelector(".age"),box:c.querySelector(".lanes")};
+  return {el:c,lanes:new Map(),label:c.querySelector(".label"),sid:c.querySelector(".sid"),age:c.querySelector(".age"),src:c.querySelector(".src"),box:c.querySelector(".lanes")};
 }
 function sync(sd){
   let c=S.get(sd.sid);
@@ -435,7 +436,7 @@ function refresh(){
   const now=nowS();let need=0;
   for(const [sid,c] of S){
     c.label.textContent=c.data.label;c.sid.textContent=c.data.short;
-    c.age.textContent="active "+fmt(now-c.data.created);
+    c.age.textContent="active "+fmt(now-c.data.created);c.src.hidden=c.data.src!=="tail";
     let hasNeed=false;
     for(const [aid,l] of c.lanes){
       const a=l.a,st=shown(a,now);l.state=st;if(st==="waiting_on_s")hasNeed=true;

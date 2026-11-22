@@ -35,7 +35,7 @@ def _daemon(a):
         expire_after=a.expire_after,
         ctx_limit=a.context_limit,
     )
-    daemon.serve(a.host, a.port, cfg, a.record, tuple(a.allow_host))
+    daemon.serve(a.host, a.port, cfg, a.record, tuple(a.allow_host), a.hook_grace * 60)
 
 
 def _pos_float(v: str) -> float:
@@ -46,6 +46,12 @@ def _pos_float(v: str) -> float:
     if not math.isfinite(x) or x <= 0:
         raise argparse.ArgumentTypeError("must be finite and greater than 0")
     return x
+
+
+def _tail(a):
+    from . import tail
+
+    sys.exit(tail.run(a.url, a.root, a.since))
 
 
 def _hook(a):
@@ -80,6 +86,8 @@ def add(s) -> None:
     d.add_argument("--context-limit", type=lambda v: int(_pos_float(v)), default=None, metavar="TOKENS",
                    help="context window size to show every agent against (default: by model id, "
                    "200k, or 1M for 1M variants or counts past 200k)")
+    d.add_argument("--hook-grace", type=_pos_float, default=5.0, metavar="MINUTES",
+                   help="tail events for a session are ignored this long after its last hook event")
     d.add_argument("--record", metavar="FILE", help="append reduced events as JSONL")
     d.set_defaults(f=_daemon)
     h = sub.add_parser("hook", help="forwarder: hook JSON on stdin, always exits 0 (slow start; "
@@ -92,5 +100,13 @@ def add(s) -> None:
     r.add_argument("--port", type=int, default=8766)
     r.add_argument("--loop", action="store_true")
     r.set_defaults(f=_replay)
+    t = sub.add_parser("tail", help="no hooks needed: follow transcript files of running sessions "
+                       "and feed the daemon (states are inferred)")
+    t.add_argument("--url", default=None, help="daemon /hook URL (default: TIX_LIVE_URL or loopback)")
+    t.add_argument("--root", action="append", default=[], metavar="DIR",
+                   help="transcript root (repeatable; default ~/.claude/projects and ~/.codex/sessions)")
+    t.add_argument("--since", type=_pos_float, default=30.0, metavar="MINUTES",
+                   help="follow files modified within this many minutes (default 30)")
+    t.set_defaults(f=_tail)
     g = sub.add_parser("settings", help="print the hooks settings fragment for `claude --settings`")
     g.set_defaults(f=_settings)

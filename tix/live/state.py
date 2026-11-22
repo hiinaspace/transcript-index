@@ -28,7 +28,7 @@ MAIN = "main"
 # The only keys a reduced event may carry. Anything else is dropped by reduce().
 REDUCED_KEYS = (
     "ev", "sid", "aid", "atype", "tool", "tuid", "cwd", "ts", "ntype", "cmd", "dur", "intr", "bg",
-    "ctx", "model",
+    "ctx", "model", "lim", "src",
 )
 
 # Context window. `ctx` is a token count (input + cache read + cache creation of the newest
@@ -154,6 +154,11 @@ def reduce(payload: dict, ts: float | None = None) -> dict | None:
         model = payload.get("model")
         if isinstance(model, str) and MODEL_RE.fullmatch(model):
             out["model"] = model
+    lim = payload.get("lim")
+    if "ctx" in out and isinstance(lim, int) and not isinstance(lim, bool) and 0 < lim <= CTX_MAX:
+        out["lim"] = lim  # a window size the source itself reported (transcript tailer, Codex)
+    if payload.get("src") == "tail":
+        out["src"] = "tail"  # inferred from transcript files, not from hooks
     t = ts if ts is not None else payload.get("ts")
     if finite(t):
         out["ts"] = float(t)
@@ -196,6 +201,7 @@ class Agent:
     wait_bound: bool = False
     ctx: int = 0  # tokens in the context window at the newest assistant message (0 = unknown)
     ctx_model: str = ""
+    ctx_lim: int = 0  # window size reported by the source, 0 = use the model table
     ctx_at: float = 0.0
     ctx_reset: float = 0.0  # when the count last fell sharply (compaction or clear)
 
@@ -204,6 +210,7 @@ class Agent:
 class Session:
     sid: str
     cwd: str = ""
+    src: str = "hook"  # "tail" while every event so far was inferred from transcript files
     created: float = 0.0
     last_ts: float = 0.0
     agents: dict[str, Agent] = field(default_factory=dict)
@@ -294,6 +301,8 @@ class Machine:
             a.ctx_reset = t
         changed = n != a.ctx or bool(m and m != a.ctx_model)
         a.ctx, a.ctx_at = n, t
+        if e.get("lim"):
+            a.ctx_lim = e["lim"]
         if m:
             a.ctx_model = m
         return changed
@@ -317,6 +326,7 @@ class Machine:
                 return None
             s = self.sessions[sid] = Session(sid=sid, created=t, last_ts=t)
         s.last_ts = max(s.last_ts, t)
+        s.src = "tail" if e.get("src") == "tail" else "hook"
         if e.get("cwd"):
             s.cwd = e["cwd"]
         if ev == "SessionEnd":
@@ -486,7 +496,7 @@ class Machine:
         if a.ctx:
             d["ctx"] = {
                 "n": a.ctx,
-                "limit": context_limit(a.ctx_model, a.ctx, self.cfg.ctx_limit),
+                "limit": self.cfg.ctx_limit or a.ctx_lim or context_limit(a.ctx_model, a.ctx),
                 "model": a.ctx_model,
                 "reset": a.ctx_reset,
             }
@@ -509,6 +519,7 @@ class Machine:
             "sid": s.sid,
             "short": s.sid[:8],
             "label": label_of(s.cwd),
+            "src": s.src,
             "created": s.created,
             "last": s.last_ts,
             "agents": [self.agent_view(s, a, now, window) for a in ags],

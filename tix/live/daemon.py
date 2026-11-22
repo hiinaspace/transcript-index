@@ -10,6 +10,7 @@ Nothing is written to disk unless --record FILE (reduced events, JSONL, for repl
 from __future__ import annotations
 
 import ipaddress
+import os
 import json
 import queue
 import threading
@@ -24,6 +25,7 @@ MAX_BODY = 16 * 1024
 FLUSH = 0.1
 WINDOW = 1800.0
 SUB_MAX = 500
+MAX_BATCH = 200
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 WILDCARD = ("", "0.0.0.0", "::")
 
@@ -63,8 +65,12 @@ class Sub:
 
 class Hub:
     def __init__(self, cfg: Config, record: str | None = None, bind_host: str = "127.0.0.1",
-                 allow_hosts: tuple = ()):
+                 allow_hosts: tuple = (), hook_grace: float = 300.0):
         self.m = Machine(cfg)
+        self.hook_grace = hook_grace  # seconds a hook event shuts out tail events for its session
+        self.hook_seen: dict[str, float] = {}
+        self.tail_dropped = 0
+        self.boot = os.urandom(6).hex()  # lets a tailer notice a restarted daemon and resend state
         self.bind_host = bind_host
         self.allow_hosts = tuple(allow_hosts)
         self.lock = threading.Lock()
@@ -75,12 +81,26 @@ class Hub:
         self.rec = open(record, "a", buffering=1) if record else None
         self.events = 0
 
-    def ingest(self, payload: dict) -> bool:
+    def ingest(self, payload) -> bool:
+        """One event, or a list of up to MAX_BATCH (the tailer batches). Returns True when any
+        event was accepted (dropped tail events count as accepted)."""
+        if isinstance(payload, list):
+            payload = payload[:MAX_BATCH]
+            return any([self._ingest1(p) for p in payload])
+        return self._ingest1(payload)
+
+    def _ingest1(self, payload) -> bool:
         e = reduce(payload)
         if e is None:
             return False
         now = time.time()
         with self.lock:
+            if e.get("src") == "tail":
+                if now - self.hook_seen.get(e["sid"], -1e18) < self.hook_grace:
+                    self.tail_dropped += 1
+                    return True  # hooks are reporting this session: they win
+            else:
+                self.hook_seen[e["sid"]] = now
             e["ts"] = self.m._ts(e, now)  # one effective timestamp for state and recording
             self.events += 1
             sid = self.m.apply(e, now)
@@ -177,7 +197,10 @@ def make_handler(hub: Hub):
             except Exception:
                 ok = False
             try:
-                self._send(204 if ok else 400, b"", "text/plain")
+                self.send_response(204 if ok else 400)
+                self.send_header("Content-Length", "0")
+                self.send_header("X-Tix-Boot", hub.boot)
+                self.end_headers()
             except OSError:
                 pass  # forwarder already hung up
 
@@ -230,8 +253,8 @@ def make_handler(hub: Hub):
 
 
 def serve(host: str, port: int, cfg: Config, record: str | None = None,
-          allow_hosts: tuple = ()) -> None:
-    hub = Hub(cfg, record, bind_host=host, allow_hosts=allow_hosts)
+          allow_hosts: tuple = (), hook_grace: float = 300.0) -> None:
+    hub = Hub(cfg, record, bind_host=host, allow_hosts=allow_hosts, hook_grace=hook_grace)
     srv = ThreadingHTTPServer((host, port), make_handler(hub))
     srv.daemon_threads = True
     threading.Thread(target=hub.pump, daemon=True).start()

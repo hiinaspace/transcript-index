@@ -1082,3 +1082,305 @@ def test_daemon_context_limit_override_and_sample_contexts():
                     fr.add(min(4, int(a.ctx / mm.agent_view(s, a, 3_000_000, 1)["ctx"]["limit"] * 5)))
                 resets += bool(a.ctx_reset)
     assert fr == {0, 1, 2, 3, 4} and resets
+
+
+# ================================================================ tail (hook-free feeder)
+
+import os
+
+from tix.live import tail as live_tail
+
+TS0 = "2026-11-22T10:00:%02d.000Z"
+
+
+def cc_user(text, sec, **k):
+    return json.dumps({"type": "user", "sessionId": "sess-tail-1", "cwd": "/work/example-proj",
+                       "timestamp": TS0 % sec, "message": {"role": "user", "content": text}, **k})
+
+
+def cc_asst(blocks, sec, stop=None, usage=(10, 2000, 300), model="example-model-a", **k):
+    u = {"input_tokens": usage[0], "cache_read_input_tokens": usage[1],
+         "cache_creation_input_tokens": usage[2], "output_tokens": 5}
+    return json.dumps({"type": "assistant", "sessionId": "sess-tail-1", "cwd": "/work/example-proj",
+                       "timestamp": TS0 % sec, "message": {"role": "assistant", "model": model,
+                       "content": blocks, "stop_reason": stop, "usage": u}, **k})
+
+
+def cc_use(tid, cmd, name="Bash"):
+    return {"type": "tool_use", "id": tid, "name": name,
+            "input": {"command": cmd, "note": SENTINEL}}
+
+
+def cc_result(tid, sec, err=False):
+    return json.dumps({"type": "user", "sessionId": "sess-tail-1", "timestamp": TS0 % sec,
+                       "message": {"role": "user", "content": [
+                           {"type": "tool_result", "tool_use_id": tid, "is_error": err,
+                            "content": SENTINEL + " output"}]}})
+
+
+def mk_tailer(root, since=60 * 24 * 365 * 5):
+    sent = []
+
+    def post(body):
+        sent.extend(json.loads(body))
+        return 204, "boot-1"
+
+    t = live_tail.Tailer("http://127.0.0.1:1/hook", [str(root)], since, post=post)
+    return t, sent
+
+
+def write_lines(path, lines, mode="w"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, mode) as f:
+        for ln in lines:
+            f.write(ln + "\n")
+
+
+def test_tail_maps_a_claude_turn_and_never_leaks_text(tmp_path):
+    f = tmp_path / "proj" / "sess-tail-1.jsonl"
+    write_lines(f, [
+        cc_user("Please do " + SENTINEL, 0),
+        cc_asst([{"type": "text", "text": SENTINEL}, cc_use("tu1", f"TOKEN={SENTINEL} git status --short")], 1,
+                stop="tool_use"),
+        cc_result("tu1", 3),
+        cc_asst([cc_use("tu2", "ls")], 4, stop="tool_use", usage=(10, 3000, 0)),
+        cc_result("tu2", 5, err=True),
+        cc_asst([{"type": "text", "text": "done " + SENTINEL}], 6, stop="end_turn", usage=(10, 4000, 0)),
+    ])
+    t, sent = mk_tailer(tmp_path)
+    t.tick(now=time.time())
+    kinds = [(e["ev"], e.get("tuid"), e.get("cmd")) for e in sent if e["ev"] != "Notification"]
+    assert kinds == [("UserPromptSubmit", None, None), ("PreToolUse", "tu1", "git status"),
+                     ("PostToolUse", "tu1", None), ("PreToolUse", "tu2", "ls"),
+                     ("PostToolUseFailure", "tu2", None), ("Stop", None, None)]
+    assert all(e["src"] == "tail" and e["sid"] == "sess-tail-1" and e["cwd"] == "/work/example-proj"
+               for e in sent)
+    assert sent[1]["ctx"] == 2310 and sent[1]["model"] == "example-model-a"
+    assert max(e["ctx"] for e in sent if "ctx" in e) == 4010
+    blob = json.dumps(sent)
+    assert SENTINEL not in blob and "output" not in blob and "TOKEN" not in blob
+    assert sent[0]["ts"] < sent[-1]["ts"] and abs(sent[1]["ts"] - sent[0]["ts"] - 1.0) < 1e-6
+    for e in sent:
+        assert set(e) <= set(state.REDUCED_KEYS)
+    m = Machine(Config())
+    for e in sent:
+        m.apply(e, now=e["ts"])
+    a = m.sessions["sess-tail-1"].agents["main"]
+    assert a.state == "wait" and a.wait_kind == "stop" and a.ctx == 4010
+    assert m.sessions["sess-tail-1"].src == "tail"
+
+
+def test_tail_follows_appends_partial_lines_truncation_and_vanishing(tmp_path):
+    f = tmp_path / "proj" / "sess-tail-1.jsonl"
+    write_lines(f, [cc_user("hello", 0)])
+    t, sent = mk_tailer(tmp_path)
+    t.tick(now=time.time())
+    assert [e["ev"] for e in sent] == ["UserPromptSubmit"]
+    line = cc_asst([cc_use("tu1", "ls")], 1, stop="tool_use")
+    with open(f, "a") as fh:
+        fh.write(line[:40])  # half a record
+    os.utime(f, None)
+    t.poll(time.time() + 1)
+    t.flush()
+    assert len(sent) == 1
+    with open(f, "a") as fh:
+        fh.write(line[40:] + "\n")
+    os.utime(f, None)
+    t.poll(time.time() + 10)
+    t.flush()
+    assert [e["ev"] for e in sent][1:] == ["PreToolUse"]
+    # truncation/rotation: a shorter file starts over
+    write_lines(f, [cc_user("n", 9)])
+    os.utime(f, None)
+    t.poll(time.time() + 20)
+    t.flush()
+    assert sent[-1]["ev"] == "UserPromptSubmit"
+    f.unlink()
+    t.poll(time.time() + 30)
+    assert not t.files
+
+
+def test_tail_seed_reads_only_the_tail_and_skips_old_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(live_tail, "SEED_TAIL", 4096)
+    f = tmp_path / "proj" / "sess-tail-1.jsonl"
+    lines = [cc_user("filler " + "x" * 300, i % 60) for i in range(60)]
+    lines.append(cc_asst([{"type": "text", "text": "ok"}], 59, stop="end_turn"))
+    write_lines(f, lines)
+    old = tmp_path / "proj" / "sess-old.jsonl"
+    write_lines(old, [cc_user("hi", 0)])
+    os.utime(old, (1_000, 1_000))
+    t, sent = mk_tailer(tmp_path, since=30)
+    t.tick(now=time.time())
+    assert 0 < len(sent) < 40 and sent[-1]["ev"] == "Stop" and sent[-1]["ctx"] == 2310
+    assert str(old) not in t.files
+
+
+def test_tail_subagents_get_lanes_and_finished_ones_are_skipped(tmp_path):
+    base = tmp_path / "proj" / "sess-tail-1"
+    live = base / "subagents" / "agent-aaa111.jsonl"
+    done = base / "subagents" / "agent-bbb222.jsonl"
+    (base / "subagents").mkdir(parents=True)
+    (base / "subagents" / "agent-aaa111.meta.json").write_text(json.dumps({"agentType": "Explore", "description": SENTINEL}))
+    sub = lambda s: s.replace('"sessionId"', '"isSidechain": true, "agentId": "aaa111", "sessionId"')
+    write_lines(live, [sub(cc_user("task " + SENTINEL, 0)),
+                       sub(cc_asst([cc_use("s1", "grep -r x")], 1, stop="tool_use", usage=(1, 20000, 0)))])
+    write_lines(done, [sub(cc_user("task", 0)), sub(cc_asst([{"type": "text", "text": "x"}], 1, stop="end_turn"))])
+    t, sent = mk_tailer(tmp_path)
+    t.tick(now=time.time())
+    assert {e.get("aid") for e in sent} == {"aaa111"}
+    assert [e["ev"] for e in sent] == ["SubagentStart", "PreToolUse"]
+    assert sent[0]["atype"] == "Explore" and sent[0]["sid"] == "sess-tail-1"
+    assert sent[1]["ctx"] == 20001 and SENTINEL not in json.dumps(sent)
+    write_lines(live, [sub(cc_result("s1", 4)), sub(cc_asst([{"type": "text", "text": "x"}], 5, stop="end_turn"))], "a")
+    os.utime(live, None)
+    t.poll(time.time() + 5)
+    t.flush()
+    assert [e["ev"] for e in sent][2:] == ["PostToolUse", "SubagentStop"]
+    m = Machine(Config())
+    for e in sent:
+        m.apply(e, now=e["ts"])
+    assert m.sessions["sess-tail-1"].agents["aaa111"].state == "ended"
+
+
+def test_tail_interrupt_text_is_a_stop(tmp_path):
+    f = tmp_path / "proj" / "sess-tail-1.jsonl"
+    write_lines(f, [cc_user("go", 0), cc_asst([cc_use("t", "sleep 5")], 1, stop="tool_use"),
+                    cc_user("[Request interrupted by user for tool use]", 2),
+                    cc_user("<system-reminder>x</system-reminder>", 3, isMeta=True)])
+    t, sent = mk_tailer(tmp_path)
+    t.tick(now=time.time())
+    assert [e["ev"] for e in sent] == ["UserPromptSubmit", "PreToolUse", "Stop"]
+
+
+def codex_rollout(path, sentinel=SENTINEL):
+    ids = "01a20517-243e-7cf1-88ca-39cf28969cb6"
+    recs = [
+        {"timestamp": TS0 % 0, "type": "session_meta", "payload": {"id": ids, "cwd": "/work/example-cx", "base_instructions": {"text": sentinel}}},
+        {"timestamp": TS0 % 1, "type": "turn_context", "payload": {"model": "example-codex-1", "cwd": "/work/example-cx"}},
+        {"timestamp": TS0 % 1, "type": "event_msg", "payload": {"type": "task_started", "model_context_window": 258400}},
+        {"timestamp": TS0 % 2, "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": sentinel}]}},
+        {"timestamp": TS0 % 3, "type": "response_item", "payload": {"type": "function_call", "name": "exec_command", "call_id": "c1", "arguments": json.dumps({"cmd": f"git diff {sentinel}"})}},
+        {"timestamp": TS0 % 4, "type": "response_item", "payload": {"type": "function_call_output", "call_id": "c1", "output": sentinel}},
+        {"timestamp": TS0 % 4, "type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {"input_tokens": 51000, "output_tokens": 9}, "model_context_window": 258400}}},
+        {"timestamp": TS0 % 5, "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": sentinel}]}},
+        {"timestamp": TS0 % 6, "type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": sentinel}},
+    ]
+    write_lines(path, [json.dumps(r) for r in recs])
+    return ids
+
+
+def test_tail_maps_a_codex_rollout(tmp_path):
+    p = tmp_path / "2026" / "11" / "22" / "rollout-2026-11-22T10-00-00-01a20517-243e-7cf1-88ca-39cf28969cb6.jsonl"
+    ids = codex_rollout(p)
+    t, sent = mk_tailer(tmp_path)
+    t.tick(now=time.time())
+    assert [e["ev"] for e in sent] == ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Notification", "Stop"] \
+        or [e["ev"] for e in sent] == ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"]
+    pre = [e for e in sent if e["ev"] == "PreToolUse"][0]
+    assert pre["tool"] == "exec_command" and pre["cmd"] == "git diff" and pre["sid"] == ids
+    ctx = [e for e in sent if "ctx" in e]
+    assert ctx and ctx[0]["ctx"] == 51000 and ctx[0]["lim"] == 258400 and ctx[0]["model"] == "example-codex-1"
+    assert SENTINEL not in json.dumps(sent)
+    m = Machine(Config())
+    for e in sent:
+        m.apply(e, now=e["ts"])
+    v = m.agent_view(m.sessions[ids], m.sessions[ids].agents["main"], time.time(), 1800)
+    assert v["ctx"]["limit"] == 258400 and v["state"] == "wait"
+
+
+def test_tail_reseeds_when_the_daemon_restarts_or_was_down(tmp_path):
+    f = tmp_path / "proj" / "sess-tail-1.jsonl"
+    write_lines(f, [cc_user("hi", 0)])
+    boots = ["b1"]
+    sent = []
+    down = []
+
+    def post(body):
+        if down:
+            raise ConnectionRefusedError()
+        sent.extend(json.loads(body))
+        return 204, boots[0]
+
+    t = live_tail.Tailer("http://127.0.0.1:1/hook", [str(tmp_path)], 10**6, post=post)
+    t.tick(now=time.time())
+    assert len(sent) == 1
+    boots[0] = "b2"  # restarted daemon: has no state
+    write_lines(f, [cc_user("again", 5)], "a")
+    os.utime(f, None)
+    t.poll(time.time() + 10)
+    t.flush()
+    assert [e["ev"] for e in sent].count("UserPromptSubmit") >= 3  # new record plus the reseed
+    down.append(1)
+    write_lines(f, [cc_user("while down", 6)], "a")
+    os.utime(f, None)
+    t.poll(time.time() + 20)
+    t.flush()
+    assert t.queue and t.failed  # kept for later
+    down.clear()
+    n = len(sent)
+    t.flush()
+    assert len(sent) > n and not t.queue
+
+
+def test_daemon_ignores_tail_events_while_hooks_report_the_session():
+    hub = daemon.Hub(Config(), hook_grace=300.0)
+    tail_ev = {"ev": "UserPromptSubmit", "sid": "s-x", "src": "tail"}
+    assert hub.ingest(tail_ev)
+    assert hub.m.sessions["s-x"].src == "tail"
+    assert hub.ingest({"hook_event_name": "PreToolUse", "session_id": "s-x", "tool_name": "Read", "tool_use_id": "h1"})
+    assert hub.m.sessions["s-x"].src == "hook"
+    before = hub.events
+    assert hub.ingest({**tail_ev, "ev": "Stop"})  # accepted but ignored
+    ag_ = hub.m.sessions["s-x"].agents["main"]
+    assert ag_.state == "tool" and hub.tail_dropped == 1 and hub.events == before
+    # another session is unaffected, and so is the same one once the grace has passed
+    assert hub.ingest({"ev": "Stop", "sid": "s-y", "src": "tail"})
+    assert hub.m.sessions["s-y"].agents["main"].state == "wait"
+    hub.hook_grace = 0.0
+    hub.ingest({**tail_ev, "ev": "Stop"})
+    assert hub.m.sessions["s-x"].agents["main"].state == "wait"
+    assert hub.m.sessions["s-x"].src == "tail"
+    # list bodies, with junk entries
+    assert hub.ingest([{"ev": "UserPromptSubmit", "sid": "s-z", "src": "tail"}, "junk", 5])
+    assert "s-z" in hub.m.sessions
+    assert not hub.ingest(["junk"])
+
+
+def test_src_key_is_only_accepted_as_tail_and_lim_needs_ctx():
+    assert "src" not in reduce({"ev": "Stop", "sid": "s", "src": "hook"})
+    assert reduce({"ev": "Stop", "sid": "s", "src": "tail"})["src"] == "tail"
+    assert "lim" not in reduce({"ev": "Stop", "sid": "s", "lim": 5})
+    assert reduce({"ev": "Stop", "sid": "s", "ctx": 3, "lim": 9})["lim"] == 9
+    assert "lim" not in reduce({"ev": "Stop", "sid": "s", "ctx": 3, "lim": -1})
+
+
+def test_tail_end_to_end_into_a_real_daemon_and_session_view_marks_the_source(tmp_path):
+    import urllib.request
+
+    f = tmp_path / "proj" / "sess-tail-1.jsonl"
+    write_lines(f, [cc_user("x", 0), cc_asst([cc_use("t1", "pytest -q")], 1, stop="tool_use")])
+    hub, srv = start_daemon()
+    try:
+        port = srv.server_port
+        t = live_tail.Tailer(f"http://127.0.0.1:{port}/hook", [str(tmp_path)], 10**6)
+        t.tick(now=time.time())
+        snap = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/state").read())
+        s = snap["sessions"][0]
+        assert s["src"] == "tail" and s["label"] == "example-proj"
+        a = s["agents"][0]
+        assert a["state"] == "tool" and a["tool"]["detail"] == "pytest" and a["ctx"]["n"] == 2310
+        assert SENTINEL not in json.dumps(snap)
+    finally:
+        stop_daemon(hub, srv)
+
+
+def test_tail_idle_polling_does_not_read_unchanged_files(tmp_path):
+    f = tmp_path / "proj" / "sess-tail-1.jsonl"
+    write_lines(f, [cc_user("x", 0)])
+    t, sent = mk_tailer(tmp_path)
+    now = time.time()
+    t.tick(now=now)
+    reads = t.stats["reads"]
+    for i in range(1, 20):
+        t.poll(now + i)
+    assert t.stats["reads"] == reads

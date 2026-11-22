@@ -1,0 +1,518 @@
+"""`tix live tail`: feed the daemon from transcript files, for sessions that were started without
+the hooks (hooks are read once, at session start). Stdlib only, light imports.
+
+It follows Claude Code transcripts (`<root>/<project>/<session>.jsonl`, and subagents in
+`<session>/subagents/**/agent-*.jsonl`) and Codex rollouts (`rollout-*.jsonl`), turns appended
+records into the same reduced events the hook forwarder sends, and posts them in small batches.
+Every event is built from a whitelist (ids, cwd, tool name or command label, numbers, model id)
+and passed through state.reduce; prompt, tool input, tool output and assistant text are read to
+decide what happened and never stored in an event.
+
+What is inferred, not seen: a tool starts when its assistant record was written, ends when its
+result record was written; permission prompts leave no trace in a transcript, so a session
+waiting on a permission shows as a tool running. Events carry src="tail"; the daemon ignores them
+for a session whose hooks have reported recently.
+
+Cost: files active in the last few minutes are polled by stat every POLL_ACTIVE seconds (a read
+only when size or mtime changed), older ones every POLL_IDLE; new files are found by a directory
+scan every SCAN seconds.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import re
+import sys
+import time
+from dataclasses import dataclass, field
+
+from . import hook
+from .state import CTX_MAX, MODEL_RE, cmd_label, reduce
+
+POLL_ACTIVE = 0.5
+POLL_IDLE = 5.0
+ACTIVE_FOR = 300.0
+SCAN = 15.0
+SEED_TAIL = 512 * 1024
+CHUNK = 4 * 1024 * 1024
+BATCH_BYTES = 12 * 1024
+QUEUE_MAX = 20000
+INTERRUPT = "[Request interrupted"
+
+
+def default_roots() -> list[str]:
+    h = os.path.expanduser("~")
+    return [os.path.join(h, ".claude", "projects"), os.path.join(h, ".codex", "sessions")]
+
+
+def _ts(v) -> float | None:
+    if not isinstance(v, str):
+        return None
+    try:
+        return dt.datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _num(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+
+
+def _model(v) -> str:
+    return v if isinstance(v, str) and MODEL_RE.fullmatch(v) else ""
+
+
+@dataclass
+class F:
+    path: str
+    kind: str  # "claude" | "sub" | "codex"
+    off: int = 0
+    ino: int = 0
+    mtime: float = 0.0
+    size: int = -1
+    next_poll: float = 0.0
+    sid: str = ""
+    aid: str = ""
+    atype: str = ""
+    cwd: str = ""
+    model: str = ""
+    lim: int = 0
+    started: bool = False
+    pend: dict = field(default_factory=dict)  # usage waiting for the next event
+    last_stop: bool = False  # newest record ended the turn (a finished subagent)
+
+
+class Mapper:
+    """Records -> reduced events, per file. Pure: no I/O, so tests feed it dicts."""
+
+    def __init__(self, f: F):
+        self.f = f
+
+    def _ev(self, out: list, ev: str, ts, **k):
+        f = self.f
+        e = {"ev": ev, "sid": f.sid, "src": "tail"}
+        if f.kind == "sub":
+            e["aid"] = f.aid
+            if f.atype:
+                e["atype"] = f.atype
+        if f.cwd:
+            e["cwd"] = f.cwd
+        if ts is not None:
+            e["ts"] = ts
+        for key, val in k.items():
+            if val:
+                e[key] = val
+        if f.pend:
+            e.update(f.pend)
+            f.pend = {}
+        out.append(e)
+
+    def _usage(self, u, model, lim=0):
+        if not isinstance(u, dict):
+            return
+        n = sum(_num(u.get(k)) for k in
+                ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        if 0 < n <= CTX_MAX:
+            self.f.pend = {"ctx": n}
+            m = _model(model)
+            if m:
+                self.f.pend["model"] = m
+            if lim:
+                self.f.pend["lim"] = lim
+
+    # ---- Claude Code ---------------------------------------------------------------
+
+    def claude(self, rec: dict, out: list) -> None:
+        f = self.f
+        t = rec.get("type")
+        if t not in ("user", "assistant"):
+            return
+        is_sub = f.kind == "sub"
+        if rec.get("isSidechain") is True and not is_sub:
+            return  # inline subagent records: the subagent files carry them
+        sid = rec.get("sessionId")
+        if isinstance(sid, str) and sid and not f.sid:
+            f.sid = sid[:80]
+        if not f.sid:
+            f.sid = os.path.basename(f.path)[:-6][:80]
+        cwd = rec.get("cwd")
+        if isinstance(cwd, str) and cwd:
+            f.cwd = cwd[:300]
+        ts = _ts(rec.get("timestamp"))
+        if is_sub and not f.started:
+            f.started = True
+            self._ev(out, "SubagentStart", ts)
+        msg = rec.get("message")
+        if not isinstance(msg, dict):
+            return
+        content = msg.get("content")
+        if isinstance(content, str):
+            content = [{"type": "text", "text": content}]
+        if not isinstance(content, list):
+            return
+        if t == "assistant":
+            if msg.get("model") != "<synthetic>":
+                self._usage(msg.get("usage"), msg.get("model"))
+            f.last_stop = False
+            tools = False
+            for b in content:
+                if isinstance(b, dict) and b.get("type") == "tool_use":
+                    tools = True
+                    tuid = b.get("id") if isinstance(b.get("id"), str) else None
+                    name = b.get("name") if isinstance(b.get("name"), str) else "tool"
+                    inp = b.get("input")
+                    cmd = ""
+                    if name == "Bash" and isinstance(inp, dict):
+                        cmd = cmd_label(inp.get("command"))
+                    self._ev(out, "PreToolUse", ts, tool=name[:80], tuid=tuid, cmd=cmd)
+            sr = msg.get("stop_reason")
+            if not tools and isinstance(sr, str) and sr and sr != "tool_use":
+                f.last_stop = True
+                self._ev(out, "SubagentStop" if is_sub else "Stop", ts)
+            return
+        # user record
+        results = [b for b in content if isinstance(b, dict) and b.get("type") == "tool_result"]
+        if results:
+            f.last_stop = False
+            for b in results:
+                tuid = b.get("tool_use_id") if isinstance(b.get("tool_use_id"), str) else None
+                self._ev(out, "PostToolUseFailure" if b.get("is_error") is True else "PostToolUse",
+                         ts, tuid=tuid)
+            return
+        if rec.get("isMeta") or is_sub:
+            return
+        text = "".join(b.get("text", "") for b in content
+                       if isinstance(b, dict) and b.get("type") == "text"
+                       and isinstance(b.get("text"), str))
+        f.last_stop = False
+        if text.startswith(INTERRUPT):
+            self._ev(out, "Stop", ts)  # no hook fires on interrupt; the transcript does show it
+        else:
+            self._ev(out, "UserPromptSubmit", ts)
+
+    # ---- Codex ---------------------------------------------------------------------
+
+    def codex(self, rec: dict, out: list) -> None:
+        f = self.f
+        t, p = rec.get("type"), rec.get("payload")
+        if not isinstance(p, dict):
+            return
+        ts = _ts(rec.get("timestamp"))
+        if t == "session_meta":
+            sid = p.get("id") or p.get("session_id")
+            if isinstance(sid, str) and sid:
+                f.sid = sid[:80]
+            if isinstance(p.get("cwd"), str):
+                f.cwd = p["cwd"][:300]
+            if f.sid:
+                self._ev(out, "SessionStart", ts)
+            return
+        if not f.sid:
+            return
+        pt = p.get("type")
+        if t == "turn_context":
+            f.model = _model(p.get("model")) or f.model
+            if isinstance(p.get("cwd"), str) and p["cwd"]:
+                f.cwd = p["cwd"][:300]
+        elif t == "event_msg":
+            if pt == "task_started":
+                lim = p.get("model_context_window")
+                f.lim = lim if isinstance(lim, int) and not isinstance(lim, bool) and lim > 0 else f.lim
+                self._ev(out, "UserPromptSubmit", ts)
+            elif pt in ("task_complete", "turn_aborted"):
+                self._ev(out, "Stop", ts)
+            elif pt == "token_count":
+                info = p.get("info")
+                last = info.get("last_token_usage") if isinstance(info, dict) else None
+                n = _num(last.get("input_tokens")) if isinstance(last, dict) else 0
+                if 0 < n <= CTX_MAX:
+                    lim = info.get("model_context_window")
+                    lim = lim if isinstance(lim, int) and not isinstance(lim, bool) and lim > 0 else f.lim
+                    f.pend = {"ctx": n}
+                    if f.model:
+                        f.pend["model"] = f.model
+                    if lim:
+                        f.pend["lim"] = lim
+        elif t == "response_item":
+            if pt in ("function_call", "custom_tool_call", "local_shell_call"):
+                name = p.get("name") if isinstance(p.get("name"), str) else "shell"
+                cmd = ""
+                if pt == "local_shell_call":
+                    act = p.get("action")
+                    c = act.get("command") if isinstance(act, dict) else None
+                    if isinstance(c, list):
+                        cmd = cmd_label(" ".join(x for x in c if isinstance(x, str)))
+                elif isinstance(p.get("arguments"), str):
+                    try:
+                        a = json.loads(p["arguments"])
+                    except ValueError:
+                        a = None
+                    if isinstance(a, dict):
+                        cmd = cmd_label(a.get("cmd", a.get("command")))
+                cid = p.get("call_id") if isinstance(p.get("call_id"), str) else None
+                self._ev(out, "PreToolUse", ts, tool=name[:80], tuid=cid, cmd=cmd)
+            elif pt in ("function_call_output", "custom_tool_call_output", "local_shell_call_output"):
+                cid = p.get("call_id") if isinstance(p.get("call_id"), str) else None
+                self._ev(out, "PostToolUse", ts, tuid=cid)
+
+    def feed(self, rec: dict, out: list) -> None:
+        (self.codex if self.f.kind == "codex" else self.claude)(rec, out)
+
+    def flush_usage(self, out: list) -> None:
+        if self.f.pend and self.f.sid:
+            self._ev(out, "Notification", None, ntype="usage")
+
+
+def kind_of(path: str) -> str | None:
+    base = os.path.basename(path)
+    if not base.endswith(".jsonl"):
+        return None
+    if base.startswith("rollout-"):
+        return "codex"
+    if base.startswith("agent-") and f"{os.sep}subagents{os.sep}" in path:
+        return "sub"
+    if f"{os.sep}subagents{os.sep}" in path:
+        return None  # journals and other non-transcripts
+    return "claude"
+
+
+def discover(roots, cutoff: float, depth: int = 7):
+    """Yield (path, mtime) of transcript files modified since `cutoff`. Directories are walked
+    with scandir; only files that pass the name test are stat()ed."""
+    stack = [(r, 0) for r in roots]
+    while stack:
+        d, lvl = stack.pop()
+        try:
+            it = os.scandir(d)
+        except OSError:
+            continue
+        with it:
+            for ent in it:
+                try:
+                    if ent.is_dir(follow_symlinks=False):
+                        if lvl < depth:
+                            stack.append((ent.path, lvl + 1))
+                    elif kind_of(ent.path) and ent.is_file(follow_symlinks=False):
+                        m = ent.stat().st_mtime
+                        if m >= cutoff:
+                            yield ent.path, m
+                except OSError:
+                    continue
+
+
+def _read(path: str, off: int, n: int) -> bytes:
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        os.lseek(fd, off, os.SEEK_SET)
+        return os.read(fd, n)
+    finally:
+        os.close(fd)
+
+
+class Tailer:
+    def __init__(self, url: str, roots, since_min: float = 30.0, post=None):
+        self.url, self.roots, self.since = url, list(roots), since_min * 60
+        self.files: dict[str, F] = {}
+        self.queue: list[dict] = []
+        self.post_fn = post or self._post
+        self.boot = None
+        self.failed = False
+        self.next_scan = 0.0
+        self.stats = {"polls": 0, "reads": 0, "events": 0, "posted": 0}
+        self.tgt = hook.target(url)
+
+    # ---- files ---------------------------------------------------------------------
+
+    def scan(self, now: float) -> None:
+        self.next_scan = now + SCAN
+        for path, _m in discover(self.roots, now - self.since):
+            if path not in self.files:
+                self.add(path, seed=True)
+
+    def add(self, path: str, seed: bool) -> None:
+        kind = kind_of(path)
+        if not kind:
+            return
+        f = F(path, kind)
+        if kind == "sub":
+            f.aid = os.path.basename(path)[len("agent-"):-6][:80]
+            parent = path.split(f"{os.sep}subagents{os.sep}")[0]
+            f.sid = os.path.basename(parent)[:80]
+            try:
+                with open(path[:-6] + ".meta.json", "rb") as mf:
+                    at = json.loads(mf.read(65536)).get("agentType")
+                f.atype = at[:60] if isinstance(at, str) else ""
+            except (OSError, ValueError, AttributeError):
+                pass
+        if kind == "codex":
+            m = re.search(r"([0-9a-f]{8}-[0-9a-f-]{27})", os.path.basename(path))
+            f.sid = m.group(1) if m else ""
+        self.files[path] = f
+        self.seed(f)
+
+    def seed(self, f: F) -> None:
+        """Read the tail to establish current state and context; follow from the end."""
+        try:
+            st = os.stat(f.path)
+        except OSError:
+            self.files.pop(f.path, None)
+            return
+        f.ino, f.mtime, f.size = st.st_ino, st.st_mtime, st.st_size
+        f.off = max(0, st.st_size - SEED_TAIL)
+        f.started = False
+        out: list = []
+        self._consume(f, out, drop_first=f.off > 0)
+        if f.kind == "sub" and f.last_stop:
+            out = []  # a finished subagent is not worth a lane
+            f.started = False
+        self.queue.extend(out)
+        self.stats["events"] += len(out)
+
+    def reseed_all(self) -> None:
+        for f in list(self.files.values()):
+            f.pend = {}
+            if f.kind == "claude":
+                f.sid = ""
+            self.seed(f)
+
+    def _consume(self, f: F, out: list, drop_first: bool = False) -> None:
+        """Read from f.off to the last complete line; map records into `out`."""
+        try:
+            data = _read(f.path, f.off, CHUNK)
+        except OSError:
+            return
+        self.stats["reads"] += 1
+        end = data.rfind(b"\n")
+        if end < 0:
+            if len(data) >= CHUNK:
+                f.off += len(data)  # a single enormous line: skip it
+            return
+        body = data[: end + 1]
+        f.off += len(body)
+        lines = body.split(b"\n")
+        if drop_first:
+            lines = lines[1:]
+        m = Mapper(f)
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(rec, dict):
+                m.feed(rec, out)
+        m.flush_usage(out)
+
+    def poll(self, now: float) -> None:
+        for f in list(self.files.values()):
+            if now < f.next_poll:
+                continue
+            self.stats["polls"] += 1
+            try:
+                st = os.stat(f.path)
+            except OSError:
+                self.files.pop(f.path, None)  # vanished
+                continue
+            f.next_poll = now + (POLL_ACTIVE if now - st.st_mtime < ACTIVE_FOR else POLL_IDLE)
+            if now - st.st_mtime > self.since:
+                self.files.pop(f.path, None)  # quiet for the whole window; a scan re-adds it
+                continue
+            if st.st_ino != f.ino or st.st_size < f.off:  # rotated or truncated
+                f.ino = st.st_ino
+                if f.kind == "claude":
+                    f.sid = ""
+                self.seed(f)
+                continue
+            if st.st_size == f.size and st.st_mtime == f.mtime:
+                continue
+            f.size, f.mtime = st.st_size, st.st_mtime
+            out: list = []
+            self._consume(f, out)
+            self.queue.extend(out)
+            self.stats["events"] += len(out)
+
+    # ---- posting -------------------------------------------------------------------
+
+    def _post(self, body: bytes):
+        if self.tgt is None:
+            return None
+        scheme, host, port, path = self.tgt
+        if scheme == "https":
+            from http.client import HTTPSConnection
+
+            c = HTTPSConnection(host, port, timeout=2)
+        else:
+            from http.client import HTTPConnection
+
+            c = HTTPConnection(host, port, timeout=2)
+        try:
+            c.request("POST", path, body, {"Content-Type": "application/json"})
+            r = c.getresponse()
+            r.read()
+            return r.status, r.getheader("X-Tix-Boot")
+        finally:
+            c.close()
+
+    def flush(self) -> None:
+        if len(self.queue) > QUEUE_MAX:
+            del self.queue[: len(self.queue) - QUEUE_MAX]
+        while self.queue:
+            batch, size = [], 2
+            for e in self.queue:
+                r = reduce(e)  # the whitelist, once more, on the way out
+                if r is None:
+                    batch.append(None)
+                    continue
+                n = len(json.dumps(r, separators=(",", ":"))) + 1
+                if batch and (size + n > BATCH_BYTES or len(batch) >= 150):
+                    break
+                batch.append(r)
+                size += n
+            take = len(batch)
+            body = json.dumps([x for x in batch if x], separators=(",", ":")).encode()
+            try:
+                res = self.post_fn(body) if len(body) > 2 else (204, self.boot)
+            except OSError:
+                self.failed = True
+                return  # keep the queue; try again next tick
+            del self.queue[:take]
+            self.stats["posted"] += take
+            if res is None:
+                continue
+            boot = res[1]
+            if boot and self.boot and boot != self.boot or self.failed:
+                self.boot, self.failed = boot or self.boot, False
+                self.reseed_all()  # the daemon restarted (or was away): send current state again
+                continue
+            self.boot = boot or self.boot
+
+    # ---- loop ----------------------------------------------------------------------
+
+    def tick(self, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        if now >= self.next_scan:
+            self.scan(now)
+        self.poll(now)
+        self.flush()
+
+    def sleep_for(self, now: float) -> float:
+        due = [f.next_poll for f in self.files.values()] + [self.next_scan]
+        return min(1.0, max(0.1, min(due) - now))
+
+
+def run(url: str | None, roots, since: float) -> int:
+    url = url or os.environ.get("TIX_LIVE_URL", "http://127.0.0.1:8766/hook")
+    if hook.target(url) is None:
+        print("tix live tail: --url must be http or https", file=sys.stderr)
+        return 2
+    t = Tailer(url, roots or default_roots(), since)
+    print(f"tix live tail: following transcripts modified in the last {since:g} min -> {url}", flush=True)
+    try:
+        while True:
+            t.tick()
+            time.sleep(t.sleep_for(time.time()))
+    except KeyboardInterrupt:
+        return 0

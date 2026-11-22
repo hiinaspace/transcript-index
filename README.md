@@ -64,6 +64,41 @@ accepts that literal address (any IP literal for a wildcard bind) plus each `--a
 still refused (DNS-rebinding guard). A non-loopback bind exposes session ids, cwd basenames and tool labels to that
 network, unauthenticated, and lets anyone there post events. Use it on a trusted LAN only.
 
+### Watching sessions that are already running (`tix live tail`)
+
+Hooks are read when a session starts, so a running session cannot be opted in. `tix live tail`
+follows transcript files instead and feeds the daemon the same reduced events (no hooks, no
+settings change):
+
+```
+uv run tix live tail [--url URL] [--root DIR ...] [--since MINUTES]   # default: last 30 min, ~/.claude/projects and ~/.codex/sessions
+```
+
+`--url` defaults to `TIX_LIVE_URL`, then loopback, so a tailer on one machine can feed a daemon on another.
+It follows Claude Code transcripts (including `<session>/subagents/**/agent-*.jsonl`, shown as that session's
+subagent lanes) and Codex rollouts. At start it reads the last 512 KB of each file modified within `--since`
+to establish state and context size (a subagent that has already finished is skipped), then follows appended
+lines: partial last lines wait for their newline, a truncated or replaced file starts over, a vanished one is dropped.
+Files active in the last five minutes are stat-ed every 0.5 s, older ones every 5 s, and the directory tree is
+scanned for new files every 15 s. If the daemon restarts, the tailer notices and resends current state.
+
+What maps: a user prompt is a prompt submit; an assistant `tool_use` block is a tool start (Bash gets the same
+label policy as the hooks, other tools just their name); a `tool_result` is a tool end (an error result is a
+failure); an assistant record that ends its turn is a stop; "[Request interrupted" is a stop too (a case the hooks
+miss); usage becomes the context numbers and model id (Codex also reports its window size). Cards from the tailer
+carry a small "transcript" marker.
+
+What cannot be inferred: permission prompts and elicitation dialogs leave nothing in a transcript, so a session
+waiting on a permission shows as a tool running (a long one). A tool's start is when its assistant record was written
+and its end when the result record was written, so timings can be off by the model's write delay. Agents of the same
+session that were not active in the window are not shown. There is no session end event: a silent session disappears
+after the usual 30 minutes.
+
+If hooks and the tailer both report a session, hooks win: the daemon ignores tail events for a session that had a hook
+event in the last `--hook-grace` minutes (default 5). Privacy is as for the hooks: ids, the cwd, a tool name or command
+label, numbers and a model id leave the tailer; prompts, tool inputs and outputs and assistant text are read to decide
+what happened and are not put in any event (a test uses a sentinel string in each).
+
 Known gaps: no hook fires when you interrupt a turn (Stop is skipped), so an interrupted agent keeps showing
 inference or tool until its next event; there is no "permission granted" event, so a granted prompt keeps
 showing "waiting on S" until the tool finishes; Notification/PermissionRequest from a subagent are attributed
