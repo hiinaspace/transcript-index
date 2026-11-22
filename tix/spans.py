@@ -60,6 +60,9 @@ class ClaudeSpans:
         # When the thread went idle: the end of the last response, or an entry that arrived
         # and got no response. None while a turn is in progress.
         self.idle_from: str | None = None
+        self.req_ts: str | None = None  # latest api-request record, not yet claimed by a response
+        self.trig_kind = "start"  # what the latest trigger entry was
+        self.reminder_ts: str | None = None  # reminder-only entry that did not end the wait
 
     # -- helpers
     def _close_unpaired(self, ts: str) -> None:
@@ -86,6 +89,11 @@ class ClaudeSpans:
                 if v is sp:
                     del self.bg[k]
 
+    def request(self, ts: str | None) -> None:
+        """An api-request record: the moment the request left, when Claude Code writes it."""
+        if ts:
+            self.req_ts = ts
+
     # -- main
     def feed(self, d: dict, ts: str | None) -> None:
         t = d.get("type")
@@ -110,8 +118,22 @@ class ClaudeSpans:
         mid = msg.get("id") or d.get("requestId") or d.get("uuid")
         if mid != self.cur_mid:
             self._close_unpaired(ts)
+            if self.reminder_ts and self.idle_from:
+                # A reminder that did get a response ended its wait after all.
+                self.spans.append(Span(self.idle_from, self.reminder_ts, "wait", "reminder-only"))
+            self.reminder_ts = None
             if mid not in self.resp:
-                self.resp[mid] = [self.user_ts or ts, ts, msg.get("model")]
+                trig = self.user_ts or ts
+                start = trig
+                req = self.req_ts
+                if req and trig < req <= ts:
+                    # Trigger to request start is harness time (hooks, context assembly).
+                    self.spans.append(
+                        Span(trig, req, "harness", None, None, {"trig": self.trig_kind})
+                    )
+                    start = req
+                self.resp[mid] = [start, ts, msg.get("model")]
+            self.req_ts = None
             self.user_ts = None
             self.cur_mid = mid
         r = self.resp[mid]
@@ -148,6 +170,7 @@ class ClaudeSpans:
                 self._complete(m.group(1), ts)
         if results and not texts:
             self.idle_from = None
+            self.trig_kind = "tool_result"
             return
         # A non-tool-result entry: it may start a turn.
         origin = d.get("origin")
@@ -155,6 +178,14 @@ class ClaudeSpans:
         meta = bool(d.get("isMeta")) and okind not in ("peer", "task-notification")
         compact = bool(d.get("isCompactSummary"))
         kind = None if meta else turn_kind(text, compact)
+        if kind == "reminder-only":
+            # Not a real turn start: the wait runs on to the next real entry, which names it.
+            if self.idle_from and self.reminder_ts is None:
+                self.reminder_ts = ts
+            self.trig_kind = kind
+            return
+        if kind:
+            self.trig_kind = kind
         if kind == "S message" and self.open_tools and not results:
             # A fresh entry while a tool never answered: it was interrupted.
             self._close_unpaired(ts)
@@ -163,6 +194,7 @@ class ClaudeSpans:
             self.spans.append(Span(self.idle_from, max(ts, self.idle_from), "wait", kind))
         if kind:
             self.idle_from = ts
+            self.reminder_ts = None
         if results:
             self.idle_from = None
 

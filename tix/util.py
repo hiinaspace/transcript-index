@@ -30,6 +30,7 @@ STATES = (
     "wait_s_short",
     "wait_s_long",
     "wait_other",
+    "harness",
     "gap",
 )
 
@@ -42,6 +43,7 @@ class TSpan:
     name: str | None = None
     detail: dict = field(default_factory=dict)
     full_len: float | None = None  # unclipped length (for the wait_s short/long split)
+    ref: str | None = None
 
 
 def epoch(s: str) -> float:
@@ -56,8 +58,9 @@ def iso(t: float) -> str:
 
 
 def partition(spans: list[TSpan], lo: float, hi: float, long_wait: float = 1800.0):
-    """Exclusive classification of [lo, hi]. Returns [(a, b, state, tool_name)] covering
-    [lo, hi] without gaps or overlaps, in time order."""
+    """Exclusive classification of [lo, hi]. Returns [(a, b, state, name)] covering
+    [lo, hi] without gaps or overlaps, in time order. name is the model (inference), tool
+    (tool, subagent), the wait's name (wait_*), or what preceded it (harness)."""
     if hi <= lo:
         return []
     items = []
@@ -70,7 +73,8 @@ def partition(spans: list[TSpan], lo: float, hi: float, long_wait: float = 1800.
         events.append((a, 1, i))
         events.append((b, 0, i))
     events.sort()
-    n_inf = 0
+    infs: dict[int, tuple[float, str]] = {}
+    harness: dict[int, tuple[float, str]] = {}
     n_bg = 0
     tools: dict[int, tuple[float, str, bool]] = {}
     waits: dict[int, tuple[float, str, float]] = {}
@@ -79,18 +83,20 @@ def partition(spans: list[TSpan], lo: float, hi: float, long_wait: float = 1800.
     k = 0
 
     def state():
-        if n_inf:
-            return "inference", None
+        if infs:
+            return "inference", min(infs.values())[1]
         if tools:
             _t0, name, sub = min(tools.values())
             return ("subagent", name) if sub else ("tool", name)
         if waits:
             _t0, name, ln = min(waits.values())
             if name in NOTIFY_WAITS:
-                return ("wait_background", None) if n_bg else ("wait_other", None)
+                return ("wait_background", name) if n_bg else ("wait_other", name)
             if name == S_WAIT:
-                return ("wait_s_long" if ln > long_wait else "wait_s_short"), None
-            return "wait_other", None
+                return ("wait_s_long" if ln > long_wait else "wait_s_short"), name
+            return "wait_other", name
+        if harness:
+            return "harness", min(harness.values())[1]
         return "gap", None
 
     while k < len(events):
@@ -103,7 +109,15 @@ def partition(spans: list[TSpan], lo: float, hi: float, long_wait: float = 1800.
             _x, add, i = events[k]
             sp = items[i][2]
             if sp.kind == "inference":
-                n_inf += 1 if add else -1
+                if add:
+                    infs[i] = (items[i][0], sp.name or "?")
+                else:
+                    infs.pop(i, None)
+            elif sp.kind == "harness":
+                if add:
+                    harness[i] = (items[i][0], sp.detail.get("trig") or "?")
+                else:
+                    harness.pop(i, None)
             elif sp.kind == "tool":
                 if add:
                     sub = sp.name in AGENT_TOOLS and not sp.detail.get("bg")
@@ -161,7 +175,7 @@ def load_threads(
     if not have:
         raise NoSpans("this store has no spans table yet: run `tix ingest --respan` first")
     rows = con.execute(
-        "SELECT sid, t0, t1, kind, name, detail FROM spans WHERE t1 >= ? AND t0 <= ?",
+        "SELECT sid, t0, t1, kind, name, ref, detail FROM spans WHERE t1 >= ? AND t0 <= ?",
         (iso(lo), iso(hi)),
     ).fetchall()
     by: dict[str, list[TSpan]] = defaultdict(list)
@@ -173,6 +187,8 @@ def load_threads(
                 r["kind"],
                 r["name"],
                 json.loads(r["detail"]) if r["detail"] else {},
+                None,
+                r["ref"],
             )
         )
     if not by:
@@ -205,6 +221,8 @@ def load_threads(
                 "wall": t_hi - t_lo,
                 "b": b,
                 "tools": tools,
+                "segs": segs,
+                "spans": sps,
             }
         )
     tmap = {t["sid"]: t for t in threads}
@@ -231,9 +249,16 @@ def load_threads(
     return threads
 
 
-def util_ratio(b: dict[str, float]) -> float | None:
+MIN_OWN_SHARE = 0.05
+
+
+def util_ratio(b: dict[str, float], wall: float | None = None) -> float | None:
+    """inference / (inference + tool + subagent + wait_background). With wall given, None
+    when that own-turn time is under 5% of it: the thread was mostly idle, the ratio is noise."""
     den = b["inference"] + b["tool"] + b["subagent"] + b["wait_background"]
-    return b["inference"] / den if den > 0 else None
+    if den <= 0 or (wall is not None and den < MIN_OWN_SHARE * wall):
+        return None
+    return b["inference"] / den
 
 
 def add_into(dst: dict[str, float], src: dict[str, float]) -> None:
@@ -328,7 +353,7 @@ def render(rows: list[dict], by: str, long_wait: float, titles: bool = True) -> 
     for r in rows:
         b, w = r["b"], r["wall"]
         top = sorted(r["tools"].items(), key=lambda kv: -kv[1])[:2]
-        u = util_ratio(b)
+        u = util_ratio(b, w)
         name = r["sid"].split(":", 1)[-1]
         if by == "thread":
             name = "  " * r["depth"] + (name[:14] if r["depth"] else name[:8])
@@ -344,7 +369,7 @@ def render(rows: list[dict], by: str, long_wait: float, titles: bool = True) -> 
             _pct(b["wait_background"], w),
             _pct(b["wait_s_short"], w),
             _pct(b["wait_s_long"], w),
-            _pct(b["wait_other"] + b["gap"], w),
+            _pct(b["wait_other"] + b["harness"] + b["gap"], w),
             "-" if u is None else f"{100 * u:.0f}",
             "" if r["tree_inf"] is None else f"{r['tree_inf'] / 60:.1f}",
         ]

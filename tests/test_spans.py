@@ -304,13 +304,13 @@ def test_partition_priorities():
     ]
     got = util.partition(spans, 0, 5100, long_wait=1800)
     assert states(got) == [
-        (0, 10, "inference", None),
+        (0, 10, "inference", "m"),
         (10, 30, "tool", "Bash"),
         (30, 40, "subagent", "Agent"),
-        (40, 90, "wait_background", None),
-        (90, 100, "wait_s_short", None),
-        (100, 5000, "wait_s_long", None),
-        (5000, 5001, "wait_other", None),
+        (40, 90, "wait_background", "task notification"),
+        (90, 100, "wait_s_short", "S message"),
+        (100, 5000, "wait_s_long", "S message"),
+        (5000, 5001, "wait_other", "scheduled"),
         (5001, 5100, "gap", None),
     ]
 
@@ -464,3 +464,77 @@ def test_respan_reparses_live_logs(tmp_path, monkeypatch):
     assert con.execute("SELECT count(*) FROM spans").fetchone()[0] == 0
     ingest.run(con, workers=1, respan=True)
     assert con.execute("SELECT count(*) FROM spans").fetchone()[0] > 0
+
+
+def req(sec_):
+    return rec(type="api-request", sessionId="S1", timestamp=T(sec_))
+
+
+def test_api_request_sets_inference_start_and_harness(tmp_path):
+    s = parse(
+        tmp_path,
+        [
+            user(0, "go", entrypoint="cli"),
+            req(1.5),
+            asst(3, "m1", [tu("A")]),
+            user(5, [tr("A")]),
+            req(5.2),
+            asst(7, "m2", [txt()]),
+            user(30, "again"),
+            asst(32, "m3", [txt()]),  # no api-request record: trigger-based start, no harness
+        ],
+    )
+    assert [(sec(x.t0), sec(x.t1)) for x in by_kind(s, "inference")] == [
+        (1.5, 3),
+        (5.2, 7),
+        (30, 32),
+    ]
+    h = [(sec(x.t0), sec(x.t1), x.detail) for x in by_kind(s, "harness")]
+    assert h == [(0, 1.5, {"trig": "S message"}), (5, 5.2, {"trig": "tool_result"})]
+    segs = util.partition(
+        [util.TSpan(sec(x.t0), sec(x.t1), x.kind, x.name, x.detail or {}) for x in s.spans], 0, 32
+    )
+    b, _ = util.buckets(segs)
+    assert abs(b["harness"] - 1.7) < 1e-6 and b["gap"] < 1e-6
+
+
+def test_reminder_only_does_not_end_wait(tmp_path):
+    rem = "<system-reminder>Linked sessions now: x</system-reminder>"
+    s = parse(
+        tmp_path,
+        [
+            user(0, "go", entrypoint="cli"),
+            asst(1, "m1", [txt()]),
+            user(10, rem),
+            user(20, rem),
+            user(50, "back now"),
+            asst(52, "m2", [txt()]),
+        ],
+    )
+    assert [(w.name, sec(w.t0), sec(w.t1)) for w in by_kind(s, "wait")] == [("S message", 1, 50)]
+
+
+def test_reminder_that_gets_a_response_still_ends_the_wait(tmp_path):
+    rem = "<system-reminder>Linked sessions now: x</system-reminder>"
+    s = parse(
+        tmp_path,
+        [
+            user(0, "go", entrypoint="cli"),
+            asst(1, "m1", [txt()]),
+            user(10, rem),
+            asst(12, "m2", [txt()]),
+        ],
+    )
+    assert [(w.name, sec(w.t0), sec(w.t1)) for w in by_kind(s, "wait")] == [
+        ("reminder-only", 1, 10)
+    ]
+
+
+def test_util_dash_when_mostly_idle():
+    b = dict.fromkeys(util.STATES, 0.0)
+    b["inference"] = 3.0
+    b["wait_s_long"] = 97.0
+    assert util.util_ratio(b, 100.0) is None
+    assert util.util_ratio(b) == 1.0
+    b["inference"], b["wait_s_long"] = 10.0, 90.0
+    assert util.util_ratio(b, 100.0) == 1.0

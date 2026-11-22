@@ -104,6 +104,9 @@ def parse_claude_code(path: str) -> Session | None:
     sp = ClaudeSpans(is_sub)
     for d in _records(path):
         t = d.get("type")
+        if t == "api-request":
+            sp.request(_iso(d.get("timestamp")))
+            continue
         if t in ("custom-title", "ai-title"):
             title = d.get("customTitle") or d.get("aiTitle") or title
             continue
