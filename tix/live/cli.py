@@ -25,7 +25,7 @@ def settings_fragment(hook_path: str = str(HOOK)) -> dict:
 
 
 def _daemon(a):
-    from . import daemon
+    from . import daemon, sitefile
     from .state import Config
 
     cfg = Config(
@@ -35,7 +35,19 @@ def _daemon(a):
         expire_after=a.expire_after,
         ctx_limit=a.context_limit,
     )
-    daemon.serve(a.host, a.port, cfg, a.record, tuple(a.allow_host), a.hook_grace * 60)
+    site = None
+    if a.site:
+        try:
+            site = sitefile.load(a.site)
+        except sitefile.SiteError as e:
+            sys.exit(f"tix live daemon: {e}")
+    if a.prometheus and not site:
+        sys.exit("tix live daemon: --prometheus needs --site (the site file holds the queries)")
+    from ..rooms import vault_path
+
+    daemon.serve(a.host, a.port, cfg, a.record, tuple(a.allow_host), a.hook_grace * 60,
+                 site=site, vault=vault_path(a.vault), prometheus=a.prometheus,
+                 prom_interval=a.prom_interval)
 
 
 def _pos_float(v: str) -> float:
@@ -51,7 +63,7 @@ def _pos_float(v: str) -> float:
 def _tail(a):
     from . import tail
 
-    sys.exit(tail.run(a.url, a.root, a.since))
+    sys.exit(tail.run(a.url, a.root, a.since, a.site, a.machine))
 
 
 def _hook(a):
@@ -64,6 +76,12 @@ def _replay(a):
     from . import replay
 
     sys.exit(replay.run(a.file, f"http://{a.host}:{a.port}/hook", a.speed, a.loop))
+
+
+def _sim(a):
+    from . import sim
+
+    sys.exit(sim.run(f"http://{a.host}:{a.port}", a.site, a.scenario, a.speed, a.loop, a.seed))
 
 
 def _settings(a):
@@ -89,6 +107,12 @@ def add(s) -> None:
     d.add_argument("--hook-grace", type=_pos_float, default=5.0, metavar="MINUTES",
                    help="tail events for a session are ignored this long after its last hook event")
     d.add_argument("--record", metavar="FILE", help="append reduced events as JSONL")
+    d.add_argument("--site", metavar="FILE", help="site description JSON (boxes the iso sketches draw; "
+                   "see examples/site.example.json)")
+    d.add_argument("--vault", metavar="DIR", help="notes vault whose desk/rooms/*.md define the rooms "
+                   "(default $TIX_VAULT, then ~/org)")
+    d.add_argument("--prometheus", metavar="URL", help="poll this Prometheus for box load (needs --site)")
+    d.add_argument("--prom-interval", type=_pos_float, default=10.0, metavar="SECONDS")
     d.set_defaults(f=_daemon)
     h = sub.add_parser("hook", help="forwarder: hook JSON on stdin, always exits 0 (slow start; "
                        "prefer `python3 tix/live/hook.py`)")
@@ -107,6 +131,19 @@ def add(s) -> None:
                    help="transcript root (repeatable; default ~/.claude/projects and ~/.codex/sessions)")
     t.add_argument("--since", type=_pos_float, default=30.0, metavar="MINUTES",
                    help="follow files modified within this many minutes (default 30)")
+    t.add_argument("--site", default=None, metavar="FILE", help="site description: derive the box a Bash "
+                   "command sends work to (only the box id is sent; default $TIX_LIVE_SITE)")
+    t.add_argument("--machine", default=None, metavar="NAME", help="name this machine is reported as "
+                   "(default $TIX_LIVE_HOST, then the hostname)")
     t.set_defaults(f=_tail)
+    m = sub.add_parser("sim", help="feed a daemon a scripted, seeded scenario (events and metrics)")
+    m.add_argument("--site", default=None, metavar="FILE", help="site file (default: the built-in example)")
+    m.add_argument("--scenario", default="default")
+    m.add_argument("--speed", type=_pos_float, default=1.0)
+    m.add_argument("--loop", action="store_true")
+    m.add_argument("--seed", type=int, default=7)
+    m.add_argument("--host", default="127.0.0.1")
+    m.add_argument("--port", type=int, default=8766)
+    m.set_defaults(f=_sim)
     g = sub.add_parser("settings", help="print the hooks settings fragment for `claude --settings`")
     g.set_defaults(f=_settings)

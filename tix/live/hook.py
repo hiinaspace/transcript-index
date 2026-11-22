@@ -11,7 +11,11 @@ read for the newest assistant message's token usage; two things come out of it, 
 + cache read + cache creation) and a model id that matches a strict pattern. No transcript text is
 ever forwarded. Prompts, tool inputs and outputs, and assistant messages are never forwarded. Keep reduce() in sync with tix/live/state.py (a test compares them).
 
-Env: TIX_LIVE_URL (default http://127.0.0.1:8766/hook).
+Also sent: `host` (this machine's name; TIX_LIVE_HOST overrides it) and, when TIX_LIVE_SITE names a
+site file, `box`: the id of the site box a Bash command sends work to (ssh to an alias, a job
+submitter pattern). Only that id leaves; the command text is matched here and dropped.
+
+Env: TIX_LIVE_URL (default http://127.0.0.1:8766/hook), TIX_LIVE_HOST, TIX_LIVE_SITE.
 """
 
 import json
@@ -19,6 +23,7 @@ import math
 import os
 import re
 import shlex
+import socket
 import stat
 import sys
 import time
@@ -36,6 +41,31 @@ CTX_EVENTS = frozenset(("Stop", "SubagentStop", "PostToolUse"))
 CTX_MAX = 10**9
 _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}")
 _ENV_ARG_FLAGS = frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"})
+_HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
+_BOX = re.compile(r"[a-z0-9][a-z0-9._-]{0,31}")
+
+
+def host_name():
+    h = os.environ.get("TIX_LIVE_HOST") or socket.gethostname().split(".")[0]
+    return h if isinstance(h, str) and _HOST.fullmatch(h) else None
+
+
+def box_for(p):
+    """Site box id for a Bash tool payload, or None. The site file is only loaded when asked for."""
+    path = os.environ.get("TIX_LIVE_SITE")
+    if not path or p.get("tool_name") != "Bash":
+        return None
+    ti = p.get("tool_input")
+    cmd = ti.get("command") if isinstance(ti, dict) else None
+    if not isinstance(cmd, str):
+        return None
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import sitefile
+
+        return sitefile.load(path).match_command(cmd)
+    except BaseException:  # noqa: BLE001
+        return None
 
 
 def cmd_label(command):
@@ -153,7 +183,7 @@ def ctx_for(p):
     return usage_tail(p.get("transcript_path"), main_only=True)
 
 
-def reduce(p, ts, ctx=None):
+def reduce(p, ts, ctx=None, host=None, box=None):
     if not isinstance(p, dict):
         return None
     ev, sid = _s(p.get("hook_event_name"), 40), _s(p.get("session_id"), 80)
@@ -188,6 +218,10 @@ def reduce(p, ts, ctx=None):
         out["ctx"] = ctx[0]
         if isinstance(ctx[1], str) and _MODEL.fullmatch(ctx[1]):
             out["model"] = ctx[1]
+    if isinstance(host, str) and _HOST.fullmatch(host):
+        out["host"] = host
+    if isinstance(box, str) and _BOX.fullmatch(box):
+        out["box"] = box
     out["ts"] = ts
     return out
 
@@ -196,7 +230,7 @@ def main():
     try:
         raw = sys.stdin.buffer.read(MAX_STDIN)
         p = json.loads(raw)
-        ev = reduce(p, time.time(), ctx_for(p))
+        ev = reduce(p, time.time(), ctx_for(p), host_name(), box_for(p))
         if ev is None:
             return
         body = json.dumps(ev, separators=(",", ":")).encode()

@@ -66,6 +66,54 @@ accepts that literal address (any IP literal for a wildcard bind) plus each `--a
 still refused (DNS-rebinding guard). A non-loopback bind exposes session ids, cwd basenames and tool labels to that
 network, unauthenticated, and lets anyone there post events. Use it on a trusted LAN only.
 
+### Isometric sketches: rooms, boxes and a simulated mode
+
+Two sketches of the same data live beside the flat page (which is unchanged): `/iso` links them.
+A, "rooms are places": project rooms with desks and mascots, plus a machine room; an agent's use of a
+box is a cable from its desk to the box. B, "machines are places": each box is a station; the mascot
+sits at its home box and work sent elsewhere shows as a ghost with a crate. Solid cable = running,
+dashed amber with an hourglass = waiting past the long-tool threshold, grey = queued behind another
+job on the same GPU, red dotted = box not answering.
+
+```sh
+# simulated, about 3 minutes at 1x, deterministic (seeded); then open http://127.0.0.1:8791/iso
+uv run tix live daemon --port 8791 &
+uv run tix live sim --port 8791 [--site FILE] [--scenario default] [--speed 4] [--loop] [--seed 7]
+
+# real sessions
+export TIX_LIVE_SITE=site.json            # hooks and tail derive the box id from it (optional TIX_LIVE_HOST names this machine)
+uv run tix live daemon --site site.json --vault ~/org --prometheus http://prom.example:9090 [--prom-interval 10]
+uv run tix live tail --site site.json     # or install the hooks as before
+```
+
+Without `--site` the sketches still work: each unknown `host` gets a generic box. Without
+`--prometheus` boxes show no load. `--prometheus` needs `--site`. `--vault` (as for `tix serve`) maps
+a session's project label to a room via `tix/rooms.py`; unmapped projects go to "lobby".
+
+Site file (never commit a real one; `examples/site.example.json` is invented):
+
+```json
+{"boxes": [{"id": "gpu-box", "label": "GPU desktop", "kind": "gpu",
+            "parent": null, "hosts": ["gpu-box.example"], "ssh": ["gpu-box", "gpu-*"],
+            "patterns": ["^cc-job\\b"],
+            "prom": {"selector": "instance=\"gpu-box.example:9100\"", "gpu_selector": "instance=\"gpu-box.example:9835\"",
+                     "queries": {"cpu": "...{sel}...", "pods": "..."}}}]}
+```
+
+`kind` is laptop, server, gpu, cluster or node (a node needs `parent`: a cluster). `ssh` are fnmatch
+aliases, `patterns` are regexes matched at the start of a command segment, `hosts` name the machine
+events come from. Default queries use node_exporter (`node_cpu_seconds_total`,
+`node_memory_MemAvailable_bytes`, `node_network_receive_bytes_total`, `up`) and `nvidia_smi_*`
+(`{sel}` and `{gsel}` stand for the selectors in `queries` overrides). A cluster's CPU is the average
+of its nodes unless a query is given; `pods` counts running job pods.
+
+How use is derived: the forwarders look at each Bash command, split it into segments, skip wrappers
+(`sudo`, `timeout`, `env`, `nohup`...), and match `ssh HOST`, `scp`/`rsync` `HOST:` operands, one level
+of `bash -c "..."`, and the site patterns. Only the box id and the `host` name leave the forwarder,
+never the command. A box is "in use" for the tool's duration and "waiting on" once past the long-tool
+threshold. It cannot see: work started in the background and polled later, a command that hides the
+host in a script or variable, use from a non-Bash tool, or what runs on a box outside an agent session.
+
 ### Watching sessions that are already running (`tix live tail`)
 
 Hooks are read when a session starts, so a running session cannot be opted in. `tix live tail`

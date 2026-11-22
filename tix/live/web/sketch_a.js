@@ -1,0 +1,246 @@
+"use strict";
+/* Sketch A: rooms are places. Project rooms on the left, each with a desk per session and the
+   mascot seated at it; a machine room (rack hall) on the right. An agent's use of a box is a cable
+   from its desk to a docking socket on that box. */
+const stage=$("#stage"),TIP=tip();
+const svg=S("svg",{},stage);defs(svg);
+const LAY={};for(const k of ["floor","boxes","cables","agents","over"])LAY[k]=S("g",{id:"l-"+k},svg);
+$("#legend").textContent="cable = work sent to a box   dashed amber = waiting on it   grey = queued behind another job";
+
+const WALL=38,ROWH=122;
+let sig="",R=null;
+
+const slotW=d=>150+122*Math.min(2,d.subs.length);
+function roomPlan(room,desks){
+  const n=desks.length;
+  if(!n)return {cols:0,rows:[],s:5.2};
+  const C=n<=2?n:n<=6?3:4,rows=[];
+  for(let i=0;i<n;i+=C)rows.push(desks.slice(i,i+C));
+  const rw=Math.max(...rows.map(r=>r.reduce((a,d)=>a+slotW(d),0)));
+  const s=Math.max(6.2,rw/0.66/64,(rows.length*ROWH+WALL+70)/32);
+  return {cols:C,rows,s};
+}
+function layout(D,bx){
+  const rooms=M.rooms.filter(r=>r.slug!=="lobby"||D.agents.some(a=>a.room==="lobby")||M.rooms.length<=1);
+  if(!rooms.length)rooms.push({slug:"lobby",title:"lobby",projects:[]});
+  const plans=rooms.map(r=>{
+    const bySid=new Map();
+    for(const a of D.agents)if(a.room===r.slug){if(!bySid.has(a.sid))bySid.set(a.sid,{sid:a.sid,main:null,subs:[],project:a.project,created:a.created});
+      const d=bySid.get(a.sid);if(a.main)d.main=a;else d.subs.push(a)}
+    const desks=[...bySid.values()].filter(d=>d.main).sort((p,q)=>p.created-q.created);
+    return Object.assign({room:r,desks},roomPlan(r,desks));
+  });
+  const cols=plans.length<=4?2:3,gap=3.4;
+  const colW=[],rowH=[];
+  plans.forEach((p,i)=>{const c=i%cols,r=Math.floor(i/cols);colW[c]=Math.max(colW[c]||0,p.s);rowH[r]=Math.max(rowH[r]||0,p.s)});
+  plans.forEach((p,i)=>{const c=i%cols,r=Math.floor(i/cols);
+    p.rx=colW.slice(0,c).reduce((a,b)=>a+b+gap,0);p.ry=rowH.slice(0,r).reduce((a,b)=>a+b+gap,0)});
+  const roomsEnd=colW.reduce((a,b)=>a+b+gap,0);
+  // machine room: a hall along gx; every box is one bay
+  const bays=bx.map(b=>({b,w:b.kind==="cluster"?2.8:b.kind==="gpu"?2.8:b.kind==="server"?2.6:b.kind==="laptop"?2.4:b.kind==="legacy"?2.0:1.8}));
+  let gx=roomsEnd+1.4+1.2;
+  for(const bay of bays){bay.gx=gx;bay.gy=2.0;gx+=bay.w+2.7}
+  const mach={rx:roomsEnd+1.4,ry:0.2,w:gx-(roomsEnd+1.4)-1.0,d:6.9,bays};
+  return {plans,mach,cols};
+}
+
+function clear(){for(const k in LAY)while(LAY[k].firstChild)LAY[k].removeChild(LAY[k].firstChild)}
+
+function drawRoom(p,bb){
+  const {room,rx,ry,s}=p,col=roomColor(room.slug),g=LAY.floor;
+  const floor=diamond(g,rx,ry,s,s,0,mix("#1a1d25",col.ac,.10),mix("#2a2e38",col.ac,.55),{"stroke-width":1.5});
+  for(let k=1;k<s;k++){ // faint tile lines
+    S("line",{x1:P(rx+k,ry)[0],y1:P(rx+k,ry)[1],x2:P(rx+k,ry+s)[0],y2:P(rx+k,ry+s)[1],stroke:"#ffffff",opacity:.035},g);
+    S("line",{x1:P(rx,ry+k)[0],y1:P(rx,ry+k)[1],x2:P(rx+s,ry+k)[0],y2:P(rx+s,ry+k)[1],stroke:"#ffffff",opacity:.035},g);
+  }
+  const wl=S("polygon",{points:pts([P(rx,ry,0),P(rx,ry+s,0),P(rx,ry+s,WALL),P(rx,ry,WALL)]),fill:mix("#20242e",col.ac,.22),stroke:mix("#2a2e38",col.ac,.6)},g);
+  const wr=S("polygon",{points:pts([P(rx,ry,0),P(rx+s,ry,0),P(rx+s,ry,WALL),P(rx,ry,WALL)]),fill:mix("#262b36",col.ac,.30),stroke:mix("#2a2e38",col.ac,.6)},g);
+  S("polygon",{points:pts([P(rx,ry,WALL),P(rx+s,ry,WALL),P(rx+s,ry,WALL+3),P(rx,ry,WALL+3)]),fill:col.ac,opacity:.8},g);
+  S("polygon",{points:pts([P(rx,ry,WALL),P(rx,ry+s,WALL),P(rx,ry+s,WALL+3),P(rx,ry,WALL+3)]),fill:col.ac,opacity:.6},g);
+  const o=P(rx+.5,ry,WALL-13);
+  S("text",{transform:`matrix(1,.5,0,1,${f1(o[0])},${f1(o[1])})`,"font-size":17,"font-weight":700,fill:mix(col.ac,"#ffffff",.35)},g,room.title);
+  const pr=(room.projects||[]).slice(0,4).join("  ·  ")+((room.projects||[]).length>4?"  …":"");
+  const o2=P(rx,ry+s-.5,WALL-14);
+  if(pr)S("text",{transform:`matrix(1,-.5,0,1,${f1(o2[0])},${f1(o2[1])})`,"font-size":10.5,fill:mix("#a4abb9",col.ac,.25)},g,pr);
+  for(const c of [P(rx,ry+s,0),P(rx+s,ry,0),P(rx,ry,WALL+3),P(rx+s,ry+s,0),P(rx,ry+s,WALL)])bb.addP(c);
+  if(!p.desks.length){const c=P(rx+s/2,ry+s/2,0);S("text",{x:c[0],y:c[1]+4,"text-anchor":"middle","font-size":11,fill:"#6f7788"},g,"nobody here")}
+}
+
+function drawMachine(m,bb){
+  const g=LAY.floor,{rx,ry,w,d}=m,ac="#7a8aa8";
+  diamond(g,rx,ry,w,d,0,"#171a21","#3a4150",{"stroke-width":1.5});
+  for(let k=1;k<w;k+=1)S("line",{x1:P(rx+k,ry)[0],y1:P(rx+k,ry)[1],x2:P(rx+k,ry+d)[0],y2:P(rx+k,ry+d)[1],stroke:"#fff",opacity:.03},g);
+  for(let k=1;k<d;k+=1)S("line",{x1:P(rx,ry+k)[0],y1:P(rx,ry+k)[1],x2:P(rx+w,ry+k)[0],y2:P(rx+w,ry+k)[1],stroke:"#fff",opacity:.03},g);
+  S("polygon",{points:pts([P(rx,ry,0),P(rx,ry+d,0),P(rx,ry+d,WALL),P(rx,ry,WALL)]),fill:"#21252f",stroke:"#3a4150"},g);
+  S("polygon",{points:pts([P(rx,ry,0),P(rx+w,ry,0),P(rx+w,ry,WALL),P(rx,ry,WALL)]),fill:"#272c38",stroke:"#3a4150"},g);
+  S("polygon",{points:pts([P(rx,ry,WALL),P(rx+w,ry,WALL),P(rx+w,ry,WALL+3),P(rx,ry,WALL+3)]),fill:ac,opacity:.7},g);
+  const o=P(rx+w-4.2,ry,WALL-13);
+  S("text",{transform:`matrix(1,.5,0,1,${f1(o[0])},${f1(o[1])})`,"font-size":17,"font-weight":700,fill:"#c9d3e6"},g,"machine room");
+  for(const c of [P(rx,ry+d,0),P(rx+w,ry,0),P(rx,ry,WALL+3),P(rx+w,ry+d,0)])bb.addP(c);
+  // a lane painted on the floor in front of the bays
+  S("polygon",{points:pts([P(rx+.5,ry+5.5,0),P(rx+w-.5,ry+5.5,0),P(rx+w-.5,ry+6.1,0),P(rx+.5,ry+6.1,0)]),fill:"#e0c04a",opacity:.13},g);
+}
+
+function build(D,bx){
+  clear();
+  const lay=layout(D,bx),bb=new Box();
+  R={bb,links:[],plates:[],boxes:new Map(),seats:new Map()};
+  for(const p of lay.plans.slice().sort((a,b)=>a.rx+a.ry-b.rx-b.ry))drawRoom(p,bb);
+  drawMachine(lay.mach,bb);
+
+  // boxes (one bay each), back to front along gx
+  for(const bay of lay.mach.bays){
+    const b=bay.b,spr=mkSprite(spriteKind(b),LAY.boxes,bay.gx,bay.gy,b.id,b.nodes.length);
+    spr.bay=bay;spr.b=b;R.boxes.set(b.id,spr);
+    if(spr.top)bb.addP([spr.top[0],spr.top[1]-26]);
+    const sx=spr.front;bb.addP([sx[0]-70,sx[1]+90]);bb.addP([sx[0]+70,sx[1]+90]);
+    const hs=P(bay.gx-1.1,bay.gy+spr.d+.5,0),he=P(bay.gx+.3,bay.gy+spr.d-.05,5);
+    const hz=hose(LAY.boxes,`M${f1(hs[0])},${f1(hs[1])} C${f1(hs[0]+26)},${f1(hs[1]+4)} ${f1(he[0]-16)},${f1(he[1]+10)} ${f1(he[0])},${f1(he[1])}`);
+    spr.hose=hz;
+    spr.g.addEventListener("mousemove",ev=>TIP.show(boxTitle(b,loadOf(b.id)),ev));spr.g.addEventListener("mouseleave",TIP.hide);
+    R.plates.push({spr,b,p:null,n:-1});
+  }
+
+  // seats: rows of desks centred in each room's floor
+  for(const p of lay.plans){
+    const T=P(p.rx,p.ry,0),fh=p.s*32;
+    p.rows.forEach((row,ri)=>{
+      const baseY=T[1]+fh*.58+(ri-(p.rows.length-1)/2)*ROWH;
+      const rw=row.reduce((a,d)=>a+slotW(d),0);
+      let x=T[0]-rw/2;
+      for(const d of row){
+        const sw=slotW(d),cx=x+(d.subs.length?75:sw/2);
+        R.seats.set(d.main.key,{x:cx,y:baseY,sc:1,ag:d.main,room:p.room.slug,desk:d});
+        d.subs.slice(0,2).forEach((sa,i)=>R.seats.set(sa.key,{x:cx+128+i*108,y:baseY+12,sc:.8,ag:sa,room:p.room.slug,desk:d,sub:true}));
+        x+=sw;
+      }
+    });
+  }
+  const seats=[...R.seats.values()].sort((a,b)=>a.y-b.y);
+  for(const sd of seats){
+    const col=roomColor(sd.room),gR=S("g",null,LAY.floor);
+    const w=sd.sub?44:58,h=w*.45;
+    S("polygon",{points:pts([[sd.x-w,sd.y+4],[sd.x,sd.y+4-h],[sd.x+w,sd.y+4],[sd.x,sd.y+4+h]]),fill:mix("#1c2029",col.ac,.28),stroke:col.ac,"stroke-opacity":.55},gR);
+    bb.add(sd.x-60,sd.y-70);bb.add(sd.x+60,sd.y+70);
+  }
+  // cables
+  const links=[];
+  for(const sd of seats)for(const u of sd.ag.uses){
+    const spr=R.boxes.get(u.box);if(!spr)continue;
+    const users=D.by[u.box]||[],k=users.length,i=users.findIndex(x=>x[0]===sd.ag);
+    const t=(i+1)/(k+1),q=P(spr.bay.gx+t*spr.w,spr.bay.gy+spr.d+.1,0);
+    links.push({sd,u,spr,q,i,k,idx:links.length});
+  }
+  for(const lk of links)drawLink(lk,bb);
+  // mascots + plates
+  const live=new Set();
+  for(const sd of seats){
+    const a=sd.ag,col=roomColor(sd.room),m=mascotFor(a.key,col,sd.sub?.82:1);live.add(a.key);
+    const gg=S("g",{class:"lk","data-k":a.key},LAY.agents);
+    putMascot(gg,m,sd.x,sd.y);
+    sd.m=m;
+    const pl=plate(LAY.over,sd.x,sd.y+12,[{t:"",bold:true,size:sd.sub?10.5:12,fill:"#e6e8ee"},{t:"",size:10,mono:true},{t:"",size:10}],sd.sub?104:134);
+    S("rect",{x:f1(sd.x-60),y:f1(sd.y-72),width:120,height:80,fill:"transparent"},gg);
+    gg.addEventListener("mouseenter",()=>focus(a.key));gg.addEventListener("mouseleave",()=>focus(null));
+    sd.pl=pl;
+  }
+  for(const k of [...MASCOTS.keys()])if(!live.has(k))MASCOTS.delete(k);
+  R.links=links;R.lay=lay;
+  fit(svg,bb.x1>bb.x0?bb:{x0:-300,y0:-100,x1:300,y1:300},22);
+}
+
+function drawLink(lk,bb){
+  const {sd,u,spr,q,idx}=lk,a=sd.ag,col=roomColor(sd.room).ac;
+  const s0=[sd.x+4*sd.sc,sd.y-18*sd.sc],e0=[q[0],q[1]-2];
+  const lift=70+Math.min(90,Math.abs(e0[0]-s0[0])*.12)+(idx%3)*10;
+  const c1=[s0[0]+(e0[0]-s0[0])*.18,s0[1]-lift],c2=[e0[0]-(e0[0]-s0[0])*.12,e0[1]-lift*.8];
+  const d=`M${f1(s0[0])},${f1(s0[1])} C${f1(c1[0])},${f1(c1[1])} ${f1(c2[0])},${f1(c2[1])} ${f1(e0[0])},${f1(e0[1])}`;
+  const g=S("g",{class:"lk","data-k":a.key},LAY.cables);
+  lk.g=g;lk.col=col;
+  S("path",{d,fill:"none",stroke:"#0b0d11","stroke-width":5,opacity:.55,"stroke-linecap":"round"},g);
+  lk.base=S("path",{d,fill:"none",stroke:col,"stroke-width":2.2,"stroke-linecap":"round"},g);
+  lk.flow=S("path",{d,fill:"none",stroke:"#ffffff","stroke-width":1.4,"stroke-linecap":"round","stroke-dasharray":"3 9",opacity:.7,class:"flow"},g);
+  lk.flow.style.setProperty("--d","1s");
+  // socket on the box's pad
+  S("ellipse",{cx:q[0],cy:q[1]+1,rx:9,ry:4.5,fill:"#0b0d11",stroke:col,"stroke-width":1.6},g);
+  S("text",{x:q[0],y:q[1]+3.6,"text-anchor":"middle","font-size":6.5,"font-weight":700,fill:col},g,clip(sd.desk.project||"",3).toUpperCase());
+  const mid=bez(s0,c1,c2,e0,.38+(idx%5)*.07);lk.mid=mid;
+  // crates: travelling while the call is short, parked at the socket once it is a long wait
+  lk.travel=S("g",null,g);lk.parked=S("g",{transform:`translate(${f1(q[0]+14)},${f1(q[1]-6)})`},g);
+  const pc=crate(lk.parked,col);pc.setAttribute("class","bob");
+  for(let i=0;i<2;i++){
+    const c=S("g",null,lk.travel);crate(c,col);
+    if(!REDUCED){const am=S("animateMotion",{dur:"2.6s",begin:(i*1.3)+"s",repeatCount:"indefinite",path:d,keyPoints:"0;1",keyTimes:"0;1",calcMode:"linear"},c)}
+    else{const p=bez(s0,c1,c2,e0,.25+.35*i);c.setAttribute("transform",`translate(${f1(p[0])},${f1(p[1])})`)}
+  }
+  // pill at the apex
+  const pg=S("g",{transform:`translate(${f1(mid[0]+ 0)},${f1(mid[1])})`},g);
+  lk.pill=pg;lk.rect=S("rect",{x:-34,y:-8.5,width:68,height:17,rx:8.5,fill:"#0f1115",stroke:col,"stroke-width":1.2},pg);
+  lk.hg=hourglass(pg,-24,0,"#ffb454");
+  lk.txt=S("text",{x:6,y:3.8,"text-anchor":"middle","font-size":10,fill:"#e6e8ee",class:"mono"},pg,"");
+  bb.add(mid[0]-40,mid[1]-14);
+  g.addEventListener("mouseenter",()=>focus(a.key));g.addEventListener("mouseleave",()=>focus(null));
+}
+function focus(key){
+  svg.classList.toggle("focus",!!key);
+  svg.querySelectorAll(".lk").forEach(e=>e.classList.toggle("on",e.dataset.k===key));
+}
+
+/* dynamic part: runs every second and on every metrics message */
+function refresh(){
+  if(!R)return;
+  const now=nowS(),D=derive();
+  for(const sd of R.seats.values()){
+    const a=D.agents.find(x=>x.key===sd.ag.key);if(!a)continue;sd.ag=a;
+    updateMascot(sd.m,a,now);
+    const pl=sd.pl,hb=(boxes().find(b=>b.id===a.home)||{label:a.home.replace(/^host:/,"")});
+    const nm=a.main?clip(a.project,17):"↳ "+clip(a.type||"subagent",12);
+    const st=a.state==="ended"?"DONE":LABEL[a.state]+" "+fmt(now-a.since);
+    pl.setLine(0,nm,"#e6e8ee");pl.setLine(1,st,CHIP[a.state]);
+    pl.setLine(2,a.main?"on "+clip(hb.label,16):a.type?"":"",hb.color||"#a4abb9");
+  }
+  for(const lk of R.links){
+    const a=D.agents.find(x=>x.key===lk.sd.ag.key);if(!a)continue;
+    const u=a.uses.find(x=>x.box===lk.u.box);if(!u)continue;
+    const waiting=u.waiting,queued=u.queued,stalled=u.stalled;
+    const base=lk.base,fl=lk.flow;
+    base.setAttribute("stroke-dasharray",stalled?"1 6":queued?"6 5":waiting?"9 5":"none");
+    base.setAttribute("stroke",stalled?"#ff5a3d":queued?"#8a93a9":waiting?"#ffb454":lk.col);
+    fl.setAttribute("opacity",(waiting||queued||stalled)?0:.7);
+    lk.travel.style.display=(waiting||queued||stalled)?"none":"";
+    lk.parked.style.display=(waiting||queued||stalled)?"":"none";
+    lk.hg.style.display=(waiting||queued)?"":"none";
+    const lab=clip((M.site.find(b=>b.id===u.box)||{label:u.box}).label,10);
+    const rank=queued?" #"+((D.by[u.box]||[]).findIndex(x=>x[0]===a&&x[1].box===u.box)+1):"";
+    lk.txt.textContent=(stalled?"no answer ":queued?"queued":lab)+" "+fmt(now-u.since)+(queued?rank:"");
+    const wd=Math.max(68,lk.txt.textContent.length*6.1+30);
+    lk.rect.setAttribute("x",f1(-wd/2));lk.rect.setAttribute("width",f1(wd));
+    lk.hg.setAttribute("transform",`translate(${f1(-wd/2+11)},0)`);
+    lk.txt.setAttribute("x",f1(((waiting||queued)?7:0)));
+    lk.rect.setAttribute("stroke",stalled?"#ff5a3d":queued?"#8a93a9":waiting?"#ffb454":lk.col);
+  }
+  for(const pr of R.plates){
+    const L=loadOf(pr.b.id),nl=nodeLoads(pr.b);
+    pr.spr.update(L,nl);pr.spr.hose&&pr.spr.hose.set(L.rx);
+    const lines=boxLines(pr.b,L,nl);
+    if(!pr.p||pr.n!==lines.length){
+      if(pr.p)pr.p.g.remove();
+      pr.p=plate(LAY.over,pr.spr.front[0],pr.spr.front[1]+22,lines,128);pr.n=lines.length;
+    }
+    lines.forEach((l,i)=>pr.p.setLine(i,l.t,l.fill||(i?"#a4abb9":"#e6e8ee")));
+    const users=(D.by[pr.b.id]||[]);
+    const msg=users.length?users.length+" job"+(users.length>1?"s":""):"";
+    pr.spr.g.setAttribute("aria-label",pr.b.label+" "+msg);
+  }
+}
+
+function maybeBuild(force){
+  const D=derive(),bx=boxes();
+  const s=JSON.stringify([D.agents.map(a=>[a.key,a.room,a.home,a.main,a.uses.map(u=>[u.box,u.queued,u.stalled])]),bx.map(b=>[b.id,b.kind,b.nodes.length]),M.rooms.map(r=>[r.slug,r.title])]);
+  if(s!==sig||force){sig=s;build(D,bx)}
+}
+onChange=metrics=>{if(!metrics)maybeBuild();refresh()};
+connectLive();
+setInterval(()=>{maybeBuild();refresh()},1000);
+maybeBuild();
+frameLoop();

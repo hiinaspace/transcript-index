@@ -29,7 +29,17 @@ import time
 from dataclasses import dataclass, field
 
 from . import hook
+from . import sitefile
 from .state import CTX_MAX, MODEL_RE, cmd_label, reduce
+
+SITE: sitefile.Site | None = None  # set by run(): derives the `box` of Bash calls from the command
+HOST: str | None = None  # this machine's name, sent as `host` on every event
+
+
+def box_of(command) -> str:
+    """Site box id a command sends work to ("" when none or no site). The text itself is dropped."""
+    return (SITE.match_command(command) if SITE else None) or ""
+
 
 POLL_ACTIVE = 0.5
 POLL_IDLE = 5.0
@@ -110,6 +120,8 @@ class Mapper:
                 e["atype"] = f.atype
         if f.cwd:
             e["cwd"] = f.cwd
+        if HOST:
+            e["host"] = HOST
         if ts is not None:
             e["ts"] = ts
         for key, val in k.items():
@@ -197,10 +209,11 @@ class Mapper:
                     inp = b.get("input")
                     if is_sub and name in TERMINAL_TOOLS and tuid:
                         f.terminal.add(tuid)
-                    cmd = ""
+                    cmd = box = ""
                     if name == "Bash" and isinstance(inp, dict):
                         cmd = cmd_label(inp.get("command"))
-                    self._ev(out, "PreToolUse", ts, tool=name[:80], tuid=tuid, cmd=cmd)
+                        box = box_of(inp.get("command"))
+                    self._ev(out, "PreToolUse", ts, tool=name[:80], tuid=tuid, cmd=cmd, box=box)
             sr = msg.get("stop_reason")
             if not tools and isinstance(sr, str) and sr and sr != "tool_use":
                 f.last_stop = True
@@ -288,12 +301,13 @@ class Mapper:
         elif t == "response_item":
             if pt in ("function_call", "custom_tool_call", "local_shell_call"):
                 name = p.get("name") if isinstance(p.get("name"), str) else "shell"
-                cmd = ""
+                cmd = box = ""
                 if pt == "local_shell_call":
                     act = p.get("action")
                     c = act.get("command") if isinstance(act, dict) else None
                     if isinstance(c, list):
-                        cmd = cmd_label(" ".join(x for x in c if isinstance(x, str)))
+                        joined = " ".join(x for x in c if isinstance(x, str))
+                        cmd, box = cmd_label(joined), box_of(joined)
                 elif isinstance(p.get("arguments"), str):
                     try:
                         a = json.loads(p["arguments"])
@@ -301,8 +315,9 @@ class Mapper:
                         a = None
                     if isinstance(a, dict):
                         cmd = cmd_label(a.get("cmd", a.get("command")))
+                        box = box_of(a.get("cmd", a.get("command")))
                 cid = p.get("call_id") if isinstance(p.get("call_id"), str) else None
-                self._ev(out, "PreToolUse", ts, tool=name[:80], tuid=cid, cmd=cmd)
+                self._ev(out, "PreToolUse", ts, tool=name[:80], tuid=cid, cmd=cmd, box=box)
             elif pt in ("function_call_output", "custom_tool_call_output", "local_shell_call_output"):
                 cid = p.get("call_id") if isinstance(p.get("call_id"), str) else None
                 self._ev(out, "PostToolUse", ts, tuid=cid)
@@ -598,7 +613,16 @@ class Tailer:
         return min(1.0, max(0.1, min(due) - now))
 
 
-def run(url: str | None, roots, since: float) -> int:
+def run(url: str | None, roots, since: float, site_path: str | None = None, machine: str | None = None) -> int:
+    global SITE, HOST
+    site_path = site_path or os.environ.get("TIX_LIVE_SITE")
+    if site_path:
+        try:
+            SITE = sitefile.load(site_path)
+        except sitefile.SiteError as e:
+            print(f"tix live tail: {e}", file=sys.stderr)
+            return 2
+    HOST = machine or hook.host_name()
     url = url or os.environ.get("TIX_LIVE_URL", "http://127.0.0.1:8766/hook")
     if hook.target(url) is None:
         print("tix live tail: --url must be http or https", file=sys.stderr)

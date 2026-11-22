@@ -28,7 +28,7 @@ MAIN = "main"
 # The only keys a reduced event may carry. Anything else is dropped by reduce().
 REDUCED_KEYS = (
     "ev", "sid", "aid", "atype", "tool", "tuid", "cwd", "ts", "ntype", "cmd", "dur", "intr", "bg",
-    "ctx", "model", "lim", "src",
+    "ctx", "model", "lim", "src", "host", "box",
 )
 
 # Context window. `ctx` is a token count (input + cache read + cache creation of the newest
@@ -42,6 +42,8 @@ CTX_RESET_RATIO = 0.6  # a new count at or under this share of the old one is a 
 CTX_RESET_MIN = 20_000  # ...when the old one was at least this big
 CTX_MAX = 10**9
 MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}")
+HOST_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")  # a machine name
+BOX_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,31}")  # a site-file box id
 
 
 def context_limit(model: str, ctx: int = 0, override: int | None = None) -> int:
@@ -157,6 +159,12 @@ def reduce(payload: dict, ts: float | None = None) -> dict | None:
     lim = payload.get("lim")
     if "ctx" in out and isinstance(lim, int) and not isinstance(lim, bool) and 0 < lim <= CTX_MAX:
         out["lim"] = lim  # a window size the source itself reported (transcript tailer, Codex)
+    host = payload.get("host")
+    if isinstance(host, str) and HOST_RE.fullmatch(host):
+        out["host"] = host  # which machine the agent runs on (a name, never a command)
+    box = payload.get("box")
+    if isinstance(box, str) and BOX_RE.fullmatch(box):
+        out["box"] = box  # the site box a Bash command sent work to, derived where the command was seen
     if payload.get("src") == "tail":
         out["src"] = "tail"  # inferred from transcript files, not from hooks
     t = ts if ts is not None else payload.get("ts")
@@ -181,6 +189,7 @@ class OpenTool:
     name: str
     detail: str
     started: float
+    box: str = ""  # site box this call sends work to ("" = none)
 
 
 @dataclass
@@ -210,6 +219,7 @@ class Agent:
 class Session:
     sid: str
     cwd: str = ""
+    host: str = ""  # machine the session's events came from
     src: str = "hook"  # "tail" while every event so far was inferred from transcript files
     created: float = 0.0
     last_ts: float = 0.0
@@ -329,6 +339,8 @@ class Machine:
         s.src = "tail" if e.get("src") == "tail" else "hook"
         if e.get("cwd"):
             s.cwd = e["cwd"]
+        if e.get("host"):
+            s.host = e["host"]
         if ev == "SessionEnd":
             for a in s.agents.values():
                 if a.state != "ended":
@@ -383,7 +395,7 @@ class Machine:
             tuid = e.get("tuid") or f"anon-{len(a.tools)}-{t}"
             if tuid in a.tomb or tuid in a.tools:  # finished already, or a duplicate Pre
                 return sid if changed else None
-            a.tools[tuid] = OpenTool(e.get("tool") or "tool", e.get("cmd", ""), t)
+            a.tools[tuid] = OpenTool(e.get("tool") or "tool", e.get("cmd", ""), t, e.get("box", ""))
             changed = True  # the visible tool count changed even if the state did not
             if not (a.state == "wait" and a.wait_bound):  # a sibling starting does not answer
                 self._set(a, "tool", t)  # a pending prompt for another call
@@ -500,6 +512,12 @@ class Machine:
                 "model": a.ctx_model,
                 "reset": a.ctx_reset,
             }
+        used: dict[str, float] = {}
+        for tl in a.tools.values():
+            if tl.box:
+                used[tl.box] = min(tl.started, used.get(tl.box, tl.started))
+        if used:  # boxes this agent's open calls send work to, and since when
+            d["boxes"] = [{"box": b, "since": t} for b, t in sorted(used.items(), key=lambda kv: kv[1])]
         if a.tools:
             oldest = min(a.tools.values(), key=lambda x: x.started)
             d["tool"] = {
@@ -519,6 +537,7 @@ class Machine:
             "sid": s.sid,
             "short": s.sid[:8],
             "label": label_of(s.cwd),
+            "host": s.host,
             "src": s.src,
             "created": s.created,
             "last": s.last_ts,
