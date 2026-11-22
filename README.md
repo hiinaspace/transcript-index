@@ -112,6 +112,22 @@ One JSON document with every selected thread's exclusive partition, for Gantt re
   `long_wait_s` yourself if wanted), `wait_other`, `harness` (name = what preceded it), `gap`.
 - `title` is included; the file stays on this machine.
 
+### Planning Gantt (`tix util --gantt OUT.html`)
+
+One self-contained HTML file (no external requests), same window and filter flags as the other
+outputs, built for a 1440-wide desktop. Top, sticky: threads per state over the week (model, tools,
+background, waiting on S under `--long-wait`) with a thin "parked on S" band under it. Below: one
+block per vault project, sorted by wall hours, `(no project)` last; one row per root session, drawn
+on a time axis that collapses stretches of 3 h or more with no active thread (hatched, labelled with
+their real length). Times are America/Denver. Click a row with subagents (`▸`) to expand one row per
+subagent; hover a bar for title, state, name, start and duration. Roots with under 2 min of own
+active time and no subagents merge into "N brief sessions". `#expand=first` in the URL opens the
+first expandable row.
+
+Hours, everywhere on the page: active = inference, tool, background wait. **Wall hours** (next to
+the project name) is the union of the project's threads in those states; **agent-hours** (hover) is
+the sum over threads. Waiting on S, parked time, and waiting on a subagent never count.
+
 ### Perfetto trace (`tix util --trace OUT.json`)
 
 A Chrome Trace Event file (open it at ui.perfetto.dev), meant for one session tree

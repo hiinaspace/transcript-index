@@ -639,6 +639,7 @@ def main(argv=None):
     s.add_argument(
         "--intervals", metavar="OUT.json", help="write every thread's exclusive intervals"
     )
+    s.add_argument("--gantt", metavar="OUT.html", help="write a self-contained planning Gantt")
     s.add_argument("--trace", metavar="OUT.json", help="write a Chrome/Perfetto trace of raw spans")
     s.add_argument("--trace-max-events", type=int, default=300_000)
     s.set_defaults(f=cmd_util)

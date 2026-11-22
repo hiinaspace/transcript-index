@@ -440,7 +440,12 @@ def run(a, con: sqlite3.Connection) -> int:
             file=sys.stderr,
         )
         return 0
-    if a.intervals or a.trace:
+    if a.intervals or a.trace or a.gantt:
+        if a.gantt:
+            from . import gantt
+
+            gantt.write(a.gantt, intervals_doc(threads, lo, hi, long_wait))
+            print(f"{len(threads)} threads -> {a.gantt}", file=sys.stderr)
         if a.intervals:
             with open(a.intervals, "w") as f:
                 json.dump(intervals_doc(threads, lo, hi, long_wait), f, separators=(",", ":"))
