@@ -24,11 +24,11 @@ function stationPlan(b,seatAgents,docks){
       for(let k=0;k<m;k++,i++){const ag=seatAgents[i];out.seats.push({ag,dx:(k-(m-1)/2)*134,dy:34+r*124,sc:ag.main?1:.84})}
     }
   }
-  const dn=docks.length;
+  const dn=docks.length,dock0=n?34+(Math.ceil(n/3)-1)*124+84:50;
   if(dn){
     const per=4;
     docks.forEach((d,i)=>{const r=Math.floor(i/per),m=Math.min(per,dn-r*per),k=i%per;
-      out.docks.push({d,dx:(k-(m-1)/2)*98,dy:50+r*84})});
+      out.docks.push({d,dx:(k-(m-1)/2)*98,dy:dock0+r*84})});
   }
   let s=6;
   const pts_=[...out.seats.map(q=>[q.dx,q.dy,62,56]),...out.docks.map(q=>[q.dx,q.dy,40,50])];
@@ -157,7 +157,7 @@ function refresh(){
     const ga=Object.assign({},a,{lvl:0,reset:0,state:u.stalled?"idle":u.queued?"idle":u.waiting?"long_tool":"tool"});
     updateMascot(gh.m,ga,now);gh.m.lvl=0;gh.m.sweep=null;
     gh.hg.style.display=wait?"":"none";
-    gh.pl.setLine(0,clip(a.project,11),"#e6e8ee");
+    gh.pl.setLine(0,a.main?clip(a.project,11):"↳ "+clip(a.type||"subagent",9),"#e6e8ee");
     const rank=(D.by[u.box]||[]).findIndex(x=>x[0]===a&&x[1].box===u.box)+1;
     gh.pl.setLine(1,(u.stalled?"no answer ":u.queued?"queued #"+rank+" ":"")+fmt(now-u.since),u.stalled?"#ff5a3d":u.queued?"#8a93a9":wait?"#ffb454":"#a4abb9");
     gh.m.fo.style.opacity=u.queued||u.stalled?".45":".85";

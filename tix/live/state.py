@@ -14,6 +14,7 @@ Everything here is pure: callers pass `now`, so tests need no clock.
 """
 
 from __future__ import annotations
+import sys
 
 import math
 import os
@@ -219,7 +220,9 @@ class Agent:
 class Session:
     sid: str
     cwd: str = ""
-    host: str = ""  # machine the session's events came from
+    host: str = ""  # machine the session's events came from (first writer wins; a hook beats a tailer)
+    host_src: str = ""
+    host_warned: bool = False
     src: str = "hook"  # "tail" while every event so far was inferred from transcript files
     created: float = 0.0
     last_ts: float = 0.0
@@ -340,7 +343,13 @@ class Machine:
         if e.get("cwd"):
             s.cwd = e["cwd"]
         if e.get("host"):
-            s.host = e["host"]
+            hook_ev = e.get("src") != "tail"
+            if not s.host or (hook_ev and s.host_src == "tail"):
+                s.host, s.host_src = e["host"], ("hook" if hook_ev else "tail")
+            elif e["host"] != s.host and not s.host_warned:
+                s.host_warned = True  # first writer wins; a second machine reporting it is a mirror
+                print(f"tix live: session {sid[:12]} reported by {e['host']} but is on {s.host}; keeping {s.host}",
+                      file=sys.stderr, flush=True)
         if ev == "SessionEnd":
             for a in s.agents.values():
                 if a.state != "ended":

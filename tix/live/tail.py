@@ -34,6 +34,17 @@ from .state import CTX_MAX, MODEL_RE, cmd_label, reduce
 
 SITE: sitefile.Site | None = None  # set by run(): derives the `box` of Bash calls from the command
 HOST: str | None = None  # this machine's name, sent as `host` on every event
+INCLUDE_FOREIGN = False  # --include-foreign: also follow transcripts that were not written here
+
+
+def is_foreign(cwd: str) -> bool:
+    """A transcript whose recorded working directory does not exist on this machine was written
+    elsewhere (a synced copy of another machine's transcript directory). The cwd is the one machine
+    identity the records carry; a deleted project directory is also treated as foreign, which
+    --include-foreign undoes. A synced path that exists on both machines cannot be told apart."""
+    if INCLUDE_FOREIGN or not cwd or not os.path.isabs(cwd):
+        return False
+    return not os.path.isdir(cwd)
 
 
 def box_of(command) -> str:
@@ -102,6 +113,7 @@ class F:
     terminal: set = field(default_factory=set)  # ids of open hand-back tool calls
     ended_ts: float = 0.0  # the parent reported this subagent finished at this time
     quiet_done: bool = False
+    foreign: bool = False
 
 
 class Mapper:
@@ -113,6 +125,8 @@ class Mapper:
 
     def _ev(self, out: list, ev: str, ts, **k):
         f = self.f
+        if f.foreign:
+            return
         e = {"ev": ev, "sid": f.sid, "src": "tail"}
         if f.kind == "sub":
             e["aid"] = f.aid
@@ -180,6 +194,7 @@ class Mapper:
         cwd = rec.get("cwd")
         if isinstance(cwd, str) and cwd:
             f.cwd = cwd[:300]
+            f.foreign = is_foreign(f.cwd)
         ts = _ts(rec.get("timestamp"))
         if is_sub and f.ended_ts:
             if ts is not None and ts <= f.ended_ts + 10:
@@ -269,6 +284,7 @@ class Mapper:
                 f.sid = sid[:80]
             if isinstance(p.get("cwd"), str):
                 f.cwd = p["cwd"][:300]
+                f.foreign = is_foreign(f.cwd)
             if f.sid:
                 self._ev(out, "SessionStart", ts)
             return
@@ -279,6 +295,7 @@ class Mapper:
             f.model = _model(p.get("model")) or f.model
             if isinstance(p.get("cwd"), str) and p["cwd"]:
                 f.cwd = p["cwd"][:300]
+                f.foreign = is_foreign(f.cwd)
         elif t == "event_msg":
             if pt == "task_started":
                 lim = p.get("model_context_window")
@@ -613,8 +630,10 @@ class Tailer:
         return min(1.0, max(0.1, min(due) - now))
 
 
-def run(url: str | None, roots, since: float, site_path: str | None = None, machine: str | None = None) -> int:
-    global SITE, HOST
+def run(url: str | None, roots, since: float, site_path: str | None = None, machine: str | None = None,
+        include_foreign: bool = False) -> int:
+    global SITE, HOST, INCLUDE_FOREIGN
+    INCLUDE_FOREIGN = include_foreign
     site_path = site_path or os.environ.get("TIX_LIVE_SITE")
     if site_path:
         try:

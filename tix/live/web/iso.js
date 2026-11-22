@@ -247,8 +247,10 @@ function hose(parent,d,color){
     fl.setAttribute("class",f===0?"":"flow");
   }};
 }
+var PLATE_K=1;
 function plate(parent,cx,y,lines,minw){ // text plate; lines=[{t,fill,size,bold,mono}]
   const g=S("g",null,parent);
+  if(typeof PLATE_K==="number"&&PLATE_K!==1)g.setAttribute("transform",`translate(${f1(cx)},${f1(y)}) scale(${PLATE_K}) translate(${f1(-cx)},${f1(-y)})`);
   const cw=s=>s*0.58;
   let w=Math.max(minw||0,...lines.map(l=>l.t.length*cw(l.size||11)))+16;
   const h=lines.reduce((a,l)=>a+(l.size||11)+3.5,0)+6;

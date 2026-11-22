@@ -7,18 +7,21 @@ const svg=S("svg",{},stage);defs(svg);
 const LAY={};for(const k of ["floor","boxes","cables","agents","over"])LAY[k]=S("g",{id:"l-"+k},svg);
 $("#legend").textContent="cable = work sent to a box   dashed amber = waiting on it   grey = queued behind another job";
 
-const WALL=38,ROWH=122;
+const WALL=38,ROWH=146;PLATE_K=1.3;
 let sig="",R=null;
 
-const slotW=d=>150+122*Math.min(2,d.subs.length);
+const slotW=d=>196+150*Math.min(2,d.subs.length);
 function roomPlan(room,desks){
   const n=desks.length;
-  if(!n)return {cols:0,rows:[],s:5.2};
-  const C=n<=2?n:n<=6?3:4,rows=[];
-  for(let i=0;i<n;i+=C)rows.push(desks.slice(i,i+C));
-  const rw=Math.max(...rows.map(r=>r.reduce((a,d)=>a+slotW(d),0)));
-  const s=Math.max(6.2,rw/0.66/64,(rows.length*ROWH+WALL+70)/32);
-  return {cols:C,rows,s};
+  if(!n)return {cols:0,rows:[],s:4.6};
+  let best=null;  // the per-row desk count that needs the smallest square room
+  for(let C=1;C<=Math.min(n,4);C++){
+    const rows=[];for(let i=0;i<n;i+=C)rows.push(desks.slice(i,i+C));
+    const rw=Math.max(...rows.map(r=>r.reduce((a,d)=>a+slotW(d),0)));
+    const s=Math.max(6.2,rw/0.78/64,(rows.length*ROWH+WALL+70)/32);
+    if(!best||s<best.s-.01)best={cols:C,rows,s};
+  }
+  return best;
 }
 function layout(D,bx){
   const rooms=M.rooms.filter(r=>r.slug!=="lobby"||D.agents.some(a=>a.room==="lobby")||M.rooms.length<=1);
@@ -39,7 +42,7 @@ function layout(D,bx){
   // machine room: a hall along gx; every box is one bay
   const bays=bx.map(b=>({b,w:b.kind==="cluster"?2.8:b.kind==="gpu"?2.8:b.kind==="server"?2.6:b.kind==="laptop"?2.4:b.kind==="legacy"?2.0:1.8}));
   let gx=roomsEnd+1.4+1.2;
-  for(const bay of bays){bay.gx=gx;bay.gy=2.0;gx+=bay.w+2.7}
+  for(const bay of bays){bay.gx=gx;bay.gy=2.0;gx+=bay.w+3.3}
   const mach={rx:roomsEnd+1.4,ry:0.2,w:gx-(roomsEnd+1.4)-1.0,d:6.9,bays};
   return {plans,mach,cols};
 }
@@ -57,11 +60,14 @@ function drawRoom(p,bb){
   const wr=S("polygon",{points:pts([P(rx,ry,0),P(rx+s,ry,0),P(rx+s,ry,WALL),P(rx,ry,WALL)]),fill:mix("#262b36",col.ac,.30),stroke:mix("#2a2e38",col.ac,.6)},g);
   S("polygon",{points:pts([P(rx,ry,WALL),P(rx+s,ry,WALL),P(rx+s,ry,WALL+3),P(rx,ry,WALL+3)]),fill:col.ac,opacity:.8},g);
   S("polygon",{points:pts([P(rx,ry,WALL),P(rx,ry+s,WALL),P(rx,ry+s,WALL+3),P(rx,ry,WALL+3)]),fill:col.ac,opacity:.6},g);
-  const o=P(rx+.5,ry,WALL-13);
-  S("text",{transform:`matrix(1,.5,0,1,${f1(o[0])},${f1(o[1])})`,"font-size":17,"font-weight":700,fill:mix(col.ac,"#ffffff",.35)},g,room.title);
-  const pr=(room.projects||[]).slice(0,4).join("  ·  ")+((room.projects||[]).length>4?"  …":"");
-  const o2=P(rx,ry+s-.5,WALL-14);
-  if(pr)S("text",{transform:`matrix(1,-.5,0,1,${f1(o2[0])},${f1(o2[1])})`,"font-size":10.5,fill:mix("#a4abb9",col.ac,.25)},g,pr);
+  const wallPx=(s-1)*35.8;  // text length along a wall, in screen px
+  const tsz=s<6?15:18,o=P(rx+.5,ry,WALL-13);
+  S("text",{transform:`matrix(1,.5,0,1,${f1(o[0])},${f1(o[1])})`,"font-size":tsz,"font-weight":700,fill:mix(col.ac,"#ffffff",.35)},g,clip(room.title,Math.floor(wallPx/(tsz*.56))));
+  const o2=P(rx,ry+s-.5,WALL-14),psz=12,cap=Math.floor(wallPx/(psz*.56)),all=room.projects||[];
+  let shown=[],used=0;
+  for(const pj of all){const add=pj.length+3;if(used+add+(all.length>shown.length+1?5:0)>cap&&shown.length)break;shown.push(pj);used+=add}
+  const pr=shown.join(" · ")+(all.length>shown.length?"  +"+(all.length-shown.length):"");
+  if(pr)S("text",{transform:`matrix(1,-.5,0,1,${f1(o2[0])},${f1(o2[1])})`,"font-size":psz,fill:mix("#a4abb9",col.ac,.25)},g,clip(pr,cap));
   for(const c of [P(rx,ry+s,0),P(rx+s,ry,0),P(rx,ry,WALL+3),P(rx+s,ry+s,0),P(rx,ry+s,WALL)])bb.addP(c);
   if(!p.desks.length){const c=P(rx+s/2,ry+s/2,0);S("text",{x:c[0],y:c[1]+4,"text-anchor":"middle","font-size":11,fill:"#6f7788"},g,"nobody here")}
 }
@@ -74,8 +80,8 @@ function drawMachine(m,bb){
   S("polygon",{points:pts([P(rx,ry,0),P(rx,ry+d,0),P(rx,ry+d,WALL),P(rx,ry,WALL)]),fill:"#21252f",stroke:"#3a4150"},g);
   S("polygon",{points:pts([P(rx,ry,0),P(rx+w,ry,0),P(rx+w,ry,WALL),P(rx,ry,WALL)]),fill:"#272c38",stroke:"#3a4150"},g);
   S("polygon",{points:pts([P(rx,ry,WALL),P(rx+w,ry,WALL),P(rx+w,ry,WALL+3),P(rx,ry,WALL+3)]),fill:ac,opacity:.7},g);
-  const o=P(rx+w-4.2,ry,WALL-13);
-  S("text",{transform:`matrix(1,.5,0,1,${f1(o[0])},${f1(o[1])})`,"font-size":17,"font-weight":700,fill:"#c9d3e6"},g,"machine room");
+  const o=P(rx+w-6.8,ry,WALL-13);
+  S("text",{transform:`matrix(1,.5,0,1,${f1(o[0])},${f1(o[1])})`,"font-size":22,"font-weight":700,fill:"#c9d3e6"},g,"machine room");
   for(const c of [P(rx,ry+d,0),P(rx+w,ry,0),P(rx,ry,WALL+3),P(rx+w,ry+d,0)])bb.addP(c);
   // a lane painted on the floor in front of the bays
   S("polygon",{points:pts([P(rx+.5,ry+5.5,0),P(rx+w-.5,ry+5.5,0),P(rx+w-.5,ry+6.1,0),P(rx+.5,ry+6.1,0)]),fill:"#e0c04a",opacity:.13},g);
@@ -109,9 +115,9 @@ function build(D,bx){
       const rw=row.reduce((a,d)=>a+slotW(d),0);
       let x=T[0]-rw/2;
       for(const d of row){
-        const sw=slotW(d),cx=x+(d.subs.length?75:sw/2);
+        const sw=slotW(d),cx=x+(d.subs.length?98:sw/2);
         R.seats.set(d.main.key,{x:cx,y:baseY,sc:1,ag:d.main,room:p.room.slug,desk:d});
-        d.subs.slice(0,2).forEach((sa,i)=>R.seats.set(sa.key,{x:cx+128+i*108,y:baseY+12,sc:.8,ag:sa,room:p.room.slug,desk:d,sub:true}));
+        d.subs.slice(0,2).forEach((sa,i)=>R.seats.set(sa.key,{x:cx+168+i*136,y:baseY+12,sc:.8,ag:sa,room:p.room.slug,desk:d,sub:true}));
         x+=sw;
       }
     });

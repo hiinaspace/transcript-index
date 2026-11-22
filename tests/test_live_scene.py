@@ -144,3 +144,47 @@ def test_sim_events_carry_only_ids():
 def test_example_file_has_no_real_hosts():
     txt = Path(EXAMPLE).read_text()
     assert "192.168." not in txt and "10." not in txt.replace("9100", "")
+
+
+def _feed(cwd, **kw):
+    from tix.live import tail
+
+    f = tail.F("/x/a.jsonl", "claude")
+    out: list = []
+    tail.Mapper(f).feed({"type": "user", "sessionId": "s-1", "cwd": cwd, "timestamp": "2026-01-01T00:00:00Z",
+                         "message": {"role": "user", "content": "hi"}}, out)
+    return out
+
+
+def test_tail_skips_foreign_transcripts(tmp_path, monkeypatch):
+    from tix.live import tail
+
+    monkeypatch.setattr(tail, "INCLUDE_FOREIGN", False)
+    here = tmp_path / "proj"
+    here.mkdir()
+    assert _feed(str(here))
+    assert _feed("/home/other-user-xyz/never/here") == []
+    monkeypatch.setattr(tail, "INCLUDE_FOREIGN", True)
+    assert _feed("/home/other-user-xyz/never/here")
+
+
+def test_host_first_writer_wins(capsys):
+    from tix.live.state import Config, Machine
+
+    m = Machine(Config(long_tool=60, very_long_tool=600, idle_after=90))
+    base = {"ev": "SessionStart", "sid": "s-9", "ts": 1.0}
+    m.apply({**base, "src": "tail", "host": "box-one"}, now=1.0)
+    m.apply({**base, "src": "tail", "host": "box-two"}, now=2.0)
+    m.apply({**base, "src": "tail", "host": "box-two"}, now=3.0)
+    assert m.sessions["s-9"].host == "box-one"
+    assert capsys.readouterr().err.count("keeping box-one") == 1  # logged once
+    m.apply({**base, "host": "box-three"}, now=4.0)  # a hook beats a tailer
+    assert m.sessions["s-9"].host == "box-three"
+    m.apply({**base, "src": "tail", "host": "box-one"}, now=5.0)  # but not the other way round
+    assert m.sessions["s-9"].host == "box-three"
+
+
+def test_vault_named_project_uses_room_that_lists_it_else_lobby():
+    listed = [{"slug": "meta", "title": "Meta", "projects": ["vault-dir"]}]
+    assert scene.room_of("vault-dir", listed) == "meta"
+    assert scene.room_of("vault-dir", [{"slug": "x", "title": "X", "projects": ["other"]}]) == "lobby"

@@ -63,7 +63,7 @@ def _pos_float(v: str) -> float:
 def _tail(a):
     from . import tail
 
-    sys.exit(tail.run(a.url, a.root, a.since, a.site, a.machine))
+    sys.exit(tail.run(a.url, a.root, a.since, a.site, a.machine, a.include_foreign))
 
 
 def _hook(a):
@@ -135,6 +135,8 @@ def add(s) -> None:
                    "command sends work to (only the box id is sent; default $TIX_LIVE_SITE)")
     t.add_argument("--machine", default=None, metavar="NAME", help="name this machine is reported as "
                    "(default $TIX_LIVE_HOST, then the hostname)")
+    t.add_argument("--include-foreign", action="store_true", help="also follow transcripts whose recorded "
+                   "cwd does not exist here (synced copies of another machine's sessions are skipped)")
     t.set_defaults(f=_tail)
     m = sub.add_parser("sim", help="feed a daemon a scripted, seeded scenario (events and metrics)")
     m.add_argument("--site", default=None, metavar="FILE", help="site file (default: the built-in example)")
