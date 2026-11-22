@@ -30,6 +30,45 @@ uv run tix stats
 uv run tix sql "select ..."
 ```
 
+## Seat: be the model for a terminal agent harness (`tix seat`)
+
+A debugger-from-the-inside for coding-agent harnesses. The harness (first target: pi, the minimal
+terminal agent, `@mariozechner/pi-coding-agent`, tested with 0.73.1) is pointed at a fake model
+served by `tix`. Each time it calls "the model", the full request shows up on a web page (system
+prompt, tool definitions, message history, sampling params, sizes, and what is new since the last
+request). You write the reply, text and/or tool calls, and it streams back; the harness runs the
+tools and calls again. No LLM, no API key.
+
+```
+# once, anywhere outside this repo (third-party code; not vendored here):
+npm install @mariozechner/pi-coding-agent@0.73.1     # then use node_modules/.bin/pi
+
+uv run tix seat serve                  # page at http://127.0.0.1:8791/
+uv run tix seat pi-config              # writes an isolated config dir, prints the pi command
+# run the printed command in another terminal, in a scratch directory:
+#   PI_CODING_AGENT_DIR=/tmp/tix-seat-pi-<uid> PI_OFFLINE=1 ... pi --provider seat --model seat
+```
+
+`pi-config` writes only `models.json` and `settings.json` into its own directory (default a private
+dir under the system temp dir) and the command sets `PI_CODING_AGENT_DIR` to it, so `~/.pi` is never
+read or changed. Pi speaks OpenAI chat-completions to the fake model (`/v1/chat/completions`, SSE).
+
+**What leaves the machine: nothing.** The server binds to 127.0.0.1 and refuses other Host names and
+foreign Origins. The only credential is a dummy key, and the page shows it redacted. Pi is run with
+update checks and telemetry off (`PI_OFFLINE=1`).
+
+Things to try as the model:
+1. Answer with plain text, "done": pi prints it and waits for your next prompt.
+2. Call `read` on a file (the "read file" button): the next request carries the call and its result.
+3. Call `bash` with `ls`: compare the result block with what the terminal shows.
+4. Add two tool calls in one reply: pi runs both, the next request has two paired results.
+5. Switch a call to Raw JSON and break it (drop a brace) or call a tool name that does not exist: see what pi repairs, rejects or reports back.
+6. Send an empty reply, or pick "fail: HTTP 429" under Finish: watch pi's error handling.
+
+Scripted, no human (used by the tests): `uv run tix seat serve --script replies.json`, a JSON list of
+`{"text": ..., "tool_calls": [{"name": ..., "arguments": {...}}]}` answered in order. The loop test
+against real pi runs when `TIX_SEAT_PI=/path/to/pi` is set and is skipped otherwise.
+
 ## Sources
 
 | source | what | sessions as |

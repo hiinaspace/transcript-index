@@ -115,6 +115,20 @@ def cmd_serve(a):
     serve.main(a.db, a.host, a.port, a.allow_host)
 
 
+def cmd_seat(a):
+    from .seat import piconfig, server
+
+    if a.seat_cmd == "pi-config":
+        dest = a.dir or piconfig.default_dir()
+        r = piconfig.write(dest, a.port)
+        print(f"wrote {r['dir']}/models.json and settings.json (pi config only; nothing else touched)")
+        print("start pi (needs `npm install @mariozechner/pi-coding-agent` somewhere; see README):")
+        print(r["command"])
+        return
+    cfg = str(a.config_dir or piconfig.default_dir())
+    server.main(a.host, a.port, a.script, a.allow_host, cfg, answer_timeout=a.timeout)
+
+
 GROUPS = report.GROUPS
 
 
@@ -701,6 +715,20 @@ def main(argv=None):
         help="also answer to this Host name (repeatable); others get 403",
     )
     s.set_defaults(f=cmd_serve)
+
+    s = sub.add_parser("seat", help="sit in the model's seat for a terminal agent harness (pi), no LLM")
+    ss = s.add_subparsers(dest="seat_cmd", required=True)
+    x = ss.add_parser("serve", help="fake model server + debugger page (loopback)")
+    x.add_argument("--host", default="127.0.0.1")
+    x.add_argument("--port", type=int, default=8791)
+    x.add_argument("--allow-host", action="append", default=[], metavar="NAME")
+    x.add_argument("--script", metavar="FILE", help="JSON list of replies; answers turns with no human")
+    x.add_argument("--config-dir", help="pi config dir to show in the page's start command")
+    x.add_argument("--timeout", type=float, default=3600.0, help="seconds to wait for an answer")
+    x = ss.add_parser("pi-config", help="write an isolated pi config dir and print the launch command")
+    x.add_argument("--dir", help="default: a private dir under the system temp dir")
+    x.add_argument("--port", type=int, default=8791)
+    s.set_defaults(f=cmd_seat)
 
     s = sub.add_parser("remap", help="recompute session -> vault project mapping")
     s.add_argument("--days", type=int, help="only sessions unmapped or active in the last N days")

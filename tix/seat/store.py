@@ -1,0 +1,169 @@
+"""Wire-agnostic turn store for `tix seat`.
+
+A turn is one request from the harness to "the model". It is created `waiting`, then answered
+(a normalized reply dict), abandoned (the harness hung up first) or failed. Handler threads of
+the model endpoint block in `wait_answer`; the page long-polls `wait_version`.
+
+Normalized request (produced by a wire adapter):
+  {wire, model, system: str, tools: [{name, description, parameters}],
+   messages: [{role, text, tool_calls: [{id, name, arguments}], tool_call_id, name}],
+   params: {...everything else sent...}, headers: {...redacted...}, raw: <exact body text>}
+Normalized reply (consumed by a wire adapter):
+  {text: str, tool_calls: [{name, arguments: str|dict, id?}], finish_reason: str|None,
+   delay_ms: int, error: {status, message}|None}
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+
+WAITING, ANSWERED, ABANDONED = "waiting", "answered", "abandoned"
+
+
+def common_prefix(a: list, b: list) -> int:
+    n = 0
+    for x, y in zip(a, b, strict=False):
+        if x != y:
+            break
+        n += 1
+    return n
+
+
+def approx_tokens(chars: int) -> int:
+    """Token-ish size: about four characters per token. Labelled approximate everywhere."""
+    return (chars + 3) // 4
+
+
+def sizes(req: dict) -> dict:
+    sysc = len(req.get("system") or "")
+    toolc = sum(len(t.get("name", "")) + len(t.get("description", "")) + len(str(t.get("parameters")))
+                for t in req.get("tools", []))
+    msgc = 0
+    for m in req.get("messages", []):
+        msgc += len(m.get("text") or "")
+        for c in m.get("tool_calls") or []:
+            msgc += len(c.get("name", "")) + len(str(c.get("arguments", "")))
+    return {
+        "system_chars": sysc, "tools_chars": toolc, "messages_chars": msgc,
+        "body_bytes": len(req.get("raw", "").encode()),
+        "approx_tokens": approx_tokens(sysc + toolc + msgc),
+    }
+
+
+class Store:
+    def __init__(self, clock=time.time):
+        self._cv = threading.Condition()
+        self._turns: list[dict] = []
+        self._version = 0
+        self._clock = clock
+
+    def _bump(self):
+        self._version += 1
+        self._cv.notify_all()
+
+    # -- harness side
+    def add_turn(self, request: dict, client: str = "") -> int:
+        with self._cv:
+            prev = self._turns[-1]["request"]["messages"] if self._turns else []
+            msgs = request["messages"]
+            n = common_prefix(prev, msgs) if self._turns else 0
+            turn = {
+                "id": len(self._turns) + 1,
+                "state": WAITING,
+                "created": self._clock(),
+                "answered_at": None,
+                "request": request,
+                "client": client,
+                # messages[new_from:] are new since the previous request; prefix_changed means
+                # earlier history differs from last time (compaction, edit, a new session).
+                "new_from": n,
+                "prefix_changed": bool(self._turns) and n < len(prev),
+                "sizes": sizes(request),
+                "reply": None,
+            }
+            self._turns.append(turn)
+            self._bump()
+            return turn["id"]
+
+    def wait_answer(self, tid: int, timeout: float):
+        """Block until the turn leaves `waiting` or timeout; return the reply or None."""
+        end = self._clock() + timeout
+        with self._cv:
+            t = self._turns[tid - 1]
+            while t["state"] == WAITING:
+                left = end - self._clock()
+                if left <= 0:
+                    return None
+                self._cv.wait(min(left, 0.25))
+            return t["reply"]
+
+    def abandon(self, tid: int) -> bool:
+        with self._cv:
+            t = self._turns[tid - 1]
+            if t["state"] != WAITING:
+                return False
+            t["state"] = ABANDONED
+            t["answered_at"] = self._clock()
+            self._bump()
+            return True
+
+    # -- page / script side
+    def answer(self, tid: int, reply: dict) -> bool:
+        with self._cv:
+            if not 1 <= tid <= len(self._turns):
+                return False
+            t = self._turns[tid - 1]
+            if t["state"] != WAITING:
+                return False
+            t["reply"] = reply
+            t["state"] = ANSWERED
+            t["answered_at"] = self._clock()
+            self._bump()
+            return True
+
+    def waiting_ids(self) -> list[int]:
+        with self._cv:
+            return [t["id"] for t in self._turns if t["state"] == WAITING]
+
+    def get(self, tid: int) -> dict | None:
+        with self._cv:
+            if not 1 <= tid <= len(self._turns):
+                return None
+            return dict(self._turns[tid - 1])
+
+    def summaries(self) -> list[dict]:
+        with self._cv:
+            return [self._summary(t) for t in self._turns]
+
+    @staticmethod
+    def _summary(t: dict) -> dict:
+        r = t["reply"]
+        if r is None:
+            rs = None
+        elif r.get("error"):
+            rs = "error " + str(r["error"].get("status"))
+        else:
+            parts = [c["name"] for c in r.get("tool_calls", [])]
+            rs = ", ".join(parts) if parts else ("text" if r.get("text") else "empty")
+        req = t["request"]
+        last = req["messages"][-1] if req["messages"] else None
+        return {
+            "id": t["id"], "state": t["state"], "created": t["created"],
+            "reply": rs,
+            "last_role": last["role"] if last else None,
+            "last_text": ((last.get("text") or "")[:80] if last else ""),
+            "n_messages": len(req["messages"]),
+            "approx_tokens": t["sizes"]["approx_tokens"],
+        }
+
+    def wait_version(self, since: int, timeout: float) -> tuple[int, list[dict]]:
+        """Long-poll: return (version, summaries) once version != since, or after timeout."""
+        end = self._clock() + timeout
+        with self._cv:
+            while self._version == since:
+                left = end - self._clock()
+                if left <= 0:
+                    break
+                self._cv.wait(left)
+            return self._version, [self._summary(t) for t in self._turns]
