@@ -2,39 +2,57 @@
 <html lang="en"><head><meta charset="utf-8"><title>tix: agent activity</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-:root{--bg:#14161b;--ink:#e6e8ee;--ink2:#a4abb9;--mute:#6f7788;--grid:#2a2e38;--panel:#1b1e25;
+:root{--bg:#14161b;--ink:#e6e8ee;--ink2:#a4abb9;--mute:#6f7788;--grid:#2a2e38;--panel:#1b1e25;--sel:#7aa7ff;
 --inference:#4f9dff;--tool:#ff9f43;--subagent:#b48cff;--wait_background:#34c9a6;--wait_s:#ff5c8a;--wait_other:#8b93a5;--harness:#4a5160;--park:#7a2f49;--tokens:#c9b458}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.4 system-ui,sans-serif}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.4 system-ui,sans-serif;overflow-x:hidden}
 header.top{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--grid);padding:8px 16px 0}
 .t{display:flex;gap:24px;align-items:baseline;flex-wrap:wrap}
-.t2{display:flex;gap:12px;align-items:center;margin:6px 0 4px;flex-wrap:wrap}
+.t2{display:flex;gap:12px;align-items:center;margin:6px 0 6px;flex-wrap:wrap}
 h1{font-size:15px;margin:0;font-weight:600;white-space:nowrap}
 .legend{display:flex;gap:14px;color:var(--ink2);font-size:12px;flex-wrap:wrap}
 .legend i{display:inline-block;width:11px;height:9px;border-radius:2px;margin-right:5px;vertical-align:-1px}
-.presets{display:flex;gap:4px}
+.seg{display:flex}
+.seg button{border-radius:0;margin-left:-1px}
+.seg button:first-child{border-radius:5px 0 0 5px;margin-left:0}
+.seg button:last-child{border-radius:0 5px 5px 0}
 button{background:var(--panel);color:var(--ink2);border:1px solid var(--grid);border-radius:5px;padding:3px 10px;font:inherit;cursor:pointer}
 button:hover{color:var(--ink);border-color:#3a3f4c}
-button.on{color:var(--ink);border-color:#58627a;background:#232834}
-input{background:var(--panel);color:var(--ink);border:1px solid var(--grid);border-radius:5px;padding:3px 9px;font:inherit;width:300px}
-input:focus{outline:none;border-color:#58627a}
-#status{color:var(--mute);font-size:12px;margin-left:auto}
+button.on{color:var(--ink);border-color:#58627a;background:#232834;position:relative}
+input{background:var(--panel);color:var(--ink);border:1px solid var(--grid);border-radius:5px;padding:3px 9px;font:inherit;width:200px}
+input:focus,button:focus-visible{outline:none;border-color:#58627a}
+#status{color:var(--mute);font-size:12px;margin-left:auto;white-space:nowrap}
 #status.err{color:#ff7a7a}
-#range{color:var(--ink2);font-size:12px}
+#range{color:var(--ink2);font-size:12px;white-space:nowrap}
+#selbar{margin-left:auto;display:flex;gap:8px;align-items:center;font-size:12px;color:var(--ink2)}
+#selbar[hidden]{display:none}
+#selbar b{color:var(--sel);font-weight:600;min-width:48px}
+#selbar button{padding:2px 9px}
 canvas{display:block}
-#wrap{padding:0 16px 40px}
+#ov{cursor:default;touch-action:none}
+#head{touch-action:none}
+#wrap{position:relative;padding:0 16px}
+#c{position:sticky;display:block;cursor:crosshair;touch-action:pan-y}
 #tip{position:fixed;pointer-events:none;background:#0c0d11;border:1px solid #3a3f4c;border-radius:6px;padding:8px 10px;font-size:12px;max-width:420px;display:none;z-index:9;box-shadow:0 4px 16px #0008}
 #tip b{font-weight:600}#tip .m{color:var(--ink2)}
-#hint{color:var(--mute);font-size:11px;padding:0 16px 24px}
+#hint{color:var(--mute);font-size:11px;padding:8px 16px 24px}
 </style></head><body>
-<header class="top">
-<div class="t"><h1>Agent activity</h1><div class="legend" id="legend"></div></div>
-<div class="t2"><div class="presets" id="presets"></div>
+<header class="top" id="top">
+<div class="t"><h1>Agent activity</h1><div class="legend" id="legend"></div>
+<div id="selbar" hidden><b id="seldur"></b>
+<button id="selzoom" title="make the selection the visible window">zoom to selection</button>
+<button id="selsort" title="order rooms, projects and sessions by activity inside the selection">sort by activity in selection</button>
+<span class="seg" id="metric"><button data-m="wall" title="wall hours: time any thread was active">wall h</button><button data-m="agent" title="agent-hours: active threads added up">agent-h</button></span>
+<button id="selclear" title="clear the selection (Esc)">clear</button></div></div>
+<div class="t2"><div class="seg" id="presets"></div>
 <input id="filter" list="projects" placeholder="filter: project name or text (svc:codex)" autocomplete="off" spellcheck="false">
-<datalist id="projects"></datalist><span id="range"></span><span id="status"></span></div>
-<canvas id="head"></canvas></header>
-<div id="wrap"><canvas id="c"></canvas></div>
-<div id="hint">wheel zooms at the cursor, drag pans, double-click zooms to a day, shift+wheel scrolls the page, click a date to sort by that day (Esc clears), click a row with subagents to expand.</div>
+<datalist id="projects"></datalist>
+<span class="seg" id="lod" title="level of detail: auto follows the zoom"></span>
+<span id="range"></span><span id="status"></span></div>
+<canvas id="ov" role="img" aria-label="overview of all indexed activity; the rectangle is the visible window"></canvas>
+<canvas id="head" role="img" aria-label="threads in each state over the visible window"></canvas></header>
+<div id="wrap"><canvas id="c" role="img" aria-label="rooms, projects and sessions over time"></canvas></div>
+<div id="hint">wheel over the rows scrolls; wheel on the overview strip or the time axis zooms, dragging the overview window pans; drag on the rows selects a time range; click a row with subagents to expand it, a room header to collapse it. Arrows pan, + and - zoom, Esc clears the selection.</div>
 <div id="tip"></div>
 <script src="app.js"></script>
 </body></html>

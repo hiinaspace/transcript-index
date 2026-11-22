@@ -32,9 +32,26 @@ VOCAB = [
 VI = {s: i for i, s in enumerate(VOCAB)}
 NO_PROJECT = "(no project)"
 BRIEF_MIN_ACTIVE_S = 120
-RAW_MAX_RECTS = 3000  # raw states are sent only up to this many; above it rows are binned
-RAW_MAX_S_PER_PX = 30.0  # ...and only when a pixel covers at most this many seconds
+RAW_MAX_RECTS = 3000  # raw states are sent only up to this many (level fine); above it rows are binned
 RECT_BUDGET = 6000  # hard ceiling on rectangles per response (binned mode shrinks to fit)
+
+# Level of detail, decided from seconds per pixel of the drawn range (and pinnable by the client).
+#   coarse: one row per project, grouped in rooms; medium: root-session rows, binned columns;
+#   fine: root-session rows with raw states (falls back to columns when too many).
+LEVELS = ("coarse", "medium", "fine")
+COARSE_MIN_SPP = 1200.0  # >= 20 min per pixel: about 14 days across a 1000 px plot
+FINE_MAX_SPP = 60.0  # < 1 min per pixel: about 16 hours across a 1000 px plot
+COARSE_BUDGET = 4000  # column runs per coarse response, all projects together
+COARSE_COL_PX = 5  # target width of a coarse column in pixels
+COARSE_MAX_PROJECTS = 150
+OTHER_ROOM = "(other)"
+ALL_ROOM = "(all)"
+
+
+def level_for(spp: float, pin: str | None = None) -> str:
+    if pin in LEVELS:
+        return pin
+    return "coarse" if spp >= COARSE_MIN_SPP else "fine" if spp < FINE_MAX_SPP else "medium"
 
 # `s.state` classified for a given :long (seconds): waiting on S splits into wait_s / park.
 KIND_SQL = (
@@ -239,7 +256,7 @@ def bin_tokens(con, t0, t1, n, sids=None) -> dict[str, list[int]]:
     return out
 
 
-def bins(con, t0, t1, n, long_wait, project=None, service=None, q=None) -> dict:
+def bins(con, t0, t1, n, long_wait, project=None, service=None, q=None, with_tokens=True) -> dict:
     sids = tsids = None
     if project is not None or service or q:
         tm = window_threads(con, t0, t1)
@@ -248,7 +265,7 @@ def bins(con, t0, t1, n, long_wait, project=None, service=None, q=None) -> dict:
         tm2 = window_threads(con, t0, t1, require_states=False)
         tsids = apply_filter(con, tm2, t0, t1, project, service, q)
     series = bin_states(con, t0, t1, n, long_wait, sids)
-    tokens = bin_tokens(con, t0, t1, n, tsids)
+    tokens = bin_tokens(con, t0, t1, n, tsids) if with_tokens else {}
     return {
         "t0": t0,
         "t1": t1,
@@ -371,15 +388,12 @@ def _active(segs):
 MAX_PROJECTS = 100  # project groups returned, by wall hours; the rest are counted in `more_projects`
 
 
-def _latest_active(ivs, ds, de):
-    """Latest end, clipped to the day [ds, de], of any active interval touching the day."""
-    best = None
-    for a, b in ivs:
-        if a < de and b > ds:
-            x = min(b, de)
-            if best is None or x > best:
-                best = x
-    return best
+def sel_metrics(ivs, sel) -> tuple[int, int]:
+    """(wall, agent) seconds of active intervals inside the selection (s0, s1): the length of
+    their union, and their summed length."""
+    s0, s1 = sel
+    c = [(max(a, s0), min(b, s1)) for a, b in ivs if b > s0 and a < s1]
+    return round(union_seconds(c)), round(sum(b - a for a, b in c))
 
 
 def rows(
@@ -395,16 +409,24 @@ def rows(
     per_project=30,
     v0=None,
     v1=None,
-    day=None,
+    sel=None,
+    lod=None,
+    rooms=None,
 ) -> dict:
-    """Project groups and root-session rows.
+    """Project groups and root-session rows (levels medium and fine), or rooms of one-row
+    projects (level coarse, see `rows_coarse`); the level comes from seconds per pixel unless
+    `lod` pins it.
 
     [t0, t1] is the drawn range (it may be padded for smooth panning); [v0, v1] (default the
     same) is the visible window: which sessions get rows, hours, thread counts and the row
-    budget are all for the visible window. `day=(ds, de)` adds `ld`, the latest active end
-    within that day over the whole session tree, to rows and projects (for sorting)."""
+    budget are all for the visible window. `sel=(s0, s1)` adds `sw` (wall) and `sa` (agent)
+    seconds of activity inside the selection, over the whole session tree, to rows and
+    projects (the client sorts by them)."""
     v0 = t0 if v0 is None else v0
     v1 = t1 if v1 is None else v1
+    level = level_for((t1 - t0) / width, lod)
+    if level == "coarse":
+        return rows_coarse(con, t0, t1, width, long_wait, project, service, q, v0, v1, sel, rooms)
     tm = window_threads(con, t0, t1)
     keep = apply_filter(con, tm, t0, t1, project, service, q)
     by = load_window_states(con, t0, t1, long_wait, keep)
@@ -428,7 +450,9 @@ def rows(
         main = tm[root]
         name = main["proj"] or NO_PROJECT
         subs = [s for s in sids if s != root]
-        p = projects.setdefault(name, {"roots": [], "ivs": [], "agent": 0.0, "st": defaultdict(float)})
+        p = projects.setdefault(
+            name, {"roots": [], "ivs": [], "sel_ivs": [], "agent": 0.0, "st": defaultdict(float)}
+        )
         for s in sids:
             p["ivs"] += act[s]
             for a, b, st, _n in by[s]:
@@ -445,8 +469,9 @@ def rows(
             "agent": sum(b - a for a, b in r_ivs),
             "first": min((by[s][0][0] for s in sids), default=t0),
         }
-        if day:
-            rt["ld"] = _latest_active([iv for s in sids for iv in act_full[s]], day[0], day[1])
+        if sel:
+            rt["sw"], rt["sa"] = sel_metrics([iv for s in sids for iv in act_full[s]], sel)
+            p["sel_ivs"] += [iv for s in sids for iv in act_full[s]]
         p["roots"].append(rt)
 
     order = sorted(projects, key=lambda n: (n == NO_PROJECT, -union_seconds(projects[n]["ivs"]), n))
@@ -495,8 +520,8 @@ def rows(
                     "iv": rects,
                     "sub": strip,
                 }
-                if day:
-                    row["ld"] = r["ld"]
+                if sel:
+                    row["sw"], row["sa"] = r["sw"], r["sa"]
                 rws.append(row)
             if p["agg"]:
                 segs = [(a, b, st) for r in p["agg"] for s in r["sids"] for a, b, st, _n in by[s]]
@@ -515,8 +540,10 @@ def rows(
                     "iv": runs,
                     "sub": [],
                 }
-                if day:
-                    row["ld"] = max((r["ld"] for r in p["agg"] if r["ld"] is not None), default=None)
+                if sel:
+                    row["sw"], row["sa"] = sel_metrics(
+                        [iv for r in p["agg"] for s in r["sids"] for iv in act_full[s]], sel
+                    )
                 rws.append(row)
             po = {
                 "name": name,
@@ -527,15 +554,15 @@ def rows(
                 "st": {k: round(v) for k, v in p["st"].items()},
                 "rows": rws,
             }
-            if day:
-                po["ld"] = max((r["ld"] for r in p["roots"] if r["ld"] is not None), default=None)
+            if sel:
+                po["sw"], po["sa"] = sel_metrics(p["sel_ivs"], sel)
             out_projects.append(po)
         return out_projects, total, cs
 
     cap, ncols = max_rows, max(20, width // 2)
     select(cap)
     n_raw = sum(len(by.get(r["root"], [])) for p in projects.values() if "show" in p for r in p["show"])
-    raw = n_raw <= RAW_MAX_RECTS and (t1 - t0) / width <= RAW_MAX_S_PER_PX
+    raw = level == "fine" and n_raw <= RAW_MAX_RECTS
     while True:
         out_projects, total, cs = build(ncols, raw)
         if total <= RECT_BUDGET:
@@ -553,6 +580,7 @@ def rows(
         else:
             break
     return {
+        "level": level,
         "t0": t0,
         "t1": t1,
         "v0": v0,
@@ -568,13 +596,176 @@ def rows(
     }
 
 
+# ---------------------------------------------------------------- coarse level: rooms and projects
+
+ACTIVE_VI = [VI["inference"], VI["tool"], VI["wait_background"]]
+INTENSITY_EDGES = (0.15, 0.5, 1.5)  # mean active threads per column -> level 1..4
+
+
+def _lvl(u: float) -> int:
+    return 1 + sum(u >= e for e in INTENSITY_EDGES)
+
+
+def _runs(cols: dict[int, list[float]], cs: float) -> list[list]:
+    """[c0, c1, state index, level] runs: per column the dominant active state and the
+    intensity (mean active threads); equal neighbours merge."""
+    out: list[list] = []
+    for c in sorted(cols):
+        v = cols[c]
+        tot = v[0] + v[1] + v[2]
+        if tot <= 0:
+            continue
+        k = ACTIVE_VI[max(range(3), key=v.__getitem__)]
+        lv = _lvl(tot / cs)
+        if out and out[-1][1] == c and out[-1][2] == k and out[-1][3] == lv:
+            out[-1][1] = c + 1
+        else:
+            out.append([c, c + 1, k, lv])
+    return out
+
+
+def assign_rooms(names: list[str], rooms: list[dict] | None) -> list[tuple[dict, list[str]]]:
+    """[(room, project names)] in room order. A project belongs to the first room (by order)
+    that lists it; unlisted projects go to "(other)" and sessions without a project to a
+    "(no project)" room. Without rooms everything is one "(all)" room."""
+    have = set(names)
+    if not rooms:
+        return [({"slug": "all", "title": ALL_ROOM}, [n for n in names])]
+    out, used = [], set()
+    for r in rooms:
+        mine = [n for n in r["projects"] if n in have and n not in used and n != NO_PROJECT]
+        used.update(mine)
+        if mine:
+            out.append((r, mine))
+    rest = [n for n in names if n not in used and n != NO_PROJECT]
+    if rest:
+        out.append(({"slug": "other", "title": OTHER_ROOM}, rest))
+    if NO_PROJECT in have:
+        out.append(({"slug": "no-project", "title": NO_PROJECT}, [NO_PROJECT]))
+    return out
+
+
+def rows_coarse(con, t0, t1, width, long_wait, project, service, q, v0, v1, sel, rooms) -> dict:
+    """Rooms of projects, one row each. Only active states are read (SQL does the filtering);
+    a row's bar is per column the dominant active state and the mean number of active threads
+    (as 4 intensity levels). Hours, thread counts and which projects appear are for the visible
+    window [v0, v1]; the bars cover the drawn range [t0, t1]."""
+    tm = window_threads(con, t0, t1)
+    keep = apply_filter(con, tm, t0, t1, project, service, q)
+    idx = _index_for(con, t0, t1)
+    ncols = max(20, min(1000, width // COARSE_COL_PX))
+    cs = (t1 - t0) / ncols
+    P: dict[str, dict] = {}
+    seen_v: dict[str, set] = defaultdict(set)
+    sid_proj: dict[str, str] = {}
+    for sid, t in tm.items():
+        sid_proj[sid] = tm[t["root"]]["proj"] or NO_PROJECT
+    sql = (
+        f"SELECT sid, t0, t1, state FROM states INDEXED BY {idx}"
+        " WHERE t1 > ? AND t0 < ? AND state IN ('inference','tool','wait_background')"
+    )
+    kidx = {"inference": 0, "tool": 1, "wait_background": 2}
+    for sid, a, b, st in con.execute(sql, (t0, t1)):
+        name = sid_proj.get(sid)
+        if name is None or (keep is not None and sid not in keep):
+            continue
+        p = P.get(name)
+        if p is None:
+            p = P[name] = {"cols": {}, "ivs": [], "sel": [], "agent": 0.0, "st": [0.0, 0.0, 0.0], "roots": set(), "subs": set()}
+        a, b = max(a, t0), min(b, t1)
+        k = kidx[st]
+        cols = p["cols"]
+        c0, c1 = int((a - t0) // cs), min(ncols - 1, int((b - t0) // cs))
+        for c in range(c0, c1 + 1):
+            ov = min(b, t0 + (c + 1) * cs) - max(a, t0 + c * cs)
+            if ov > 0:
+                v = cols.get(c)
+                if v is None:
+                    v = cols[c] = [0.0, 0.0, 0.0]
+                v[k] += ov
+        if b > v0 and a < v1:
+            va, vb = max(a, v0), min(b, v1)
+            p["ivs"].append((va, vb))
+            p["agent"] += vb - va
+            p["st"][k] += vb - va
+            root = tm[sid]["root"]
+            (p["roots"] if root == sid else p["subs"]).add(sid)
+            seen_v[name].add(sid)
+        if sel and b > sel[0] and a < sel[1]:
+            p["sel"].append((a, b))
+    vis = {n: p for n, p in P.items() if p["ivs"]}
+    wall = {n: union_seconds(p["ivs"]) for n, p in vis.items()}
+    order = sorted(vis, key=lambda n: (n == NO_PROJECT, -wall[n], n))
+    more = max(0, len(order) - COARSE_MAX_PROJECTS)
+    order = order[:COARSE_MAX_PROJECTS]
+    # coarsen the columns (pairs merge) until the run budget holds
+    runs = {n: _runs(vis[n]["cols"], cs) for n in order}
+    step = 1
+    while sum(len(r) for r in runs.values()) > COARSE_BUDGET and ncols // step > 10:
+        step *= 2
+        for n in order:
+            merged: dict[int, list[float]] = {}
+            for c, v in vis[n]["cols"].items():
+                m = merged.setdefault(c // step, [0.0, 0.0, 0.0])
+                for i in range(3):
+                    m[i] += v[i]
+            runs[n] = _runs(merged, cs * step)
+    ocs = cs * step
+    total = sum(len(r) for r in runs.values())
+    out_rooms = []
+    for room, names in assign_rooms(order, rooms):
+        prj = []
+        for n in names:
+            p = vis[n]
+            po = {
+                "name": n,
+                "wall": round(wall[n]),
+                "agent": round(p["agent"]),
+                "roots": len(p["roots"]),
+                "n_sub": len(p["subs"]),
+                "st": {k: round(p["st"][i]) for i, k in enumerate(("inference", "tool", "wait_background"))},
+                "iv": runs[n],
+            }
+            if sel:
+                po["sw"], po["sa"] = sel_metrics(p["sel"], sel)
+            prj.append(po)
+        ivs = [iv for n in names for iv in vis[n]["ivs"]]
+        ro = {
+            "slug": room["slug"],
+            "title": room["title"],
+            "wall": round(union_seconds(ivs)),
+            "wall_sum": sum(x["wall"] for x in prj),
+            "agent": sum(x["agent"] for x in prj),
+            "projects": prj,
+        }
+        if sel:
+            ro["sw"], ro["sa"] = sel_metrics([iv for n in names for iv in vis[n]["sel"]], sel)
+        out_rooms.append(ro)
+    return {
+        "level": "coarse",
+        "t0": t0,
+        "t1": t1,
+        "v0": v0,
+        "v1": v1,
+        "long_s": long_wait,
+        "states": VOCAB,
+        "mode": "cols",
+        "cs": ocs,
+        "rects": total,
+        "threads": sum(len(seen_v[n]) for n in order),
+        "more_projects": more,
+        "rooms": out_rooms,
+    }
+
+
+
 _SID = re.compile(r"^[A-Za-z0-9:_.\-]{1,200}$")
 
 
 MAX_CHILDREN = 400
 
 
-def children(con, roots: list[str], t0, t1, width, long_wait, v0=None, v1=None, day=None) -> dict:
+def children(con, roots: list[str], t0, t1, width, long_wait, v0=None, v1=None, sel=None, lod=None) -> dict:
     """Subagent threads under each given root session, as rows. Only threads with a state in
     the visible window [v0, v1] (default [t0, t1]) get a row."""
     v0 = t0 if v0 is None else v0
@@ -620,7 +811,7 @@ def children(con, roots: list[str], t0, t1, width, long_wait, v0=None, v1=None, 
             order[r] = order[r][:left]
             left -= len(order[r])
     n_raw = sum(len(by[s]) for v in order.values() for s in v)
-    raw = n_raw <= RAW_MAX_RECTS and (t1 - t0) / width <= RAW_MAX_S_PER_PX
+    raw = level_for((t1 - t0) / width, lod) == "fine" and n_raw <= RAW_MAX_RECTS
     ncols = max(20, width // 2)
     while True:
         cs = (t1 - t0) / ncols
@@ -641,8 +832,8 @@ def children(con, roots: list[str], t0, t1, width, long_wait, v0=None, v1=None, 
                     "cs": None if raw else cs,
                     "iv": rects,
                 }
-                if day:
-                    row["ld"] = _latest_active(_active(by[s]), day[0], day[1])
+                if sel:
+                    row["sw"], row["sa"] = sel_metrics(_active(by[s]), sel)
                 rws.append(row)
             out[r] = rws
         if total <= RECT_BUDGET or ncols <= 10:
@@ -659,7 +850,7 @@ def children(con, roots: list[str], t0, t1, width, long_wait, v0=None, v1=None, 
     }
 
 
-def meta(con) -> dict:
+def meta(con, rooms=None) -> dict:
     mn, mx = con.execute("SELECT min(t0), max(t1) FROM states").fetchone()
     projects = [
         {"name": r[0], "sessions": r[1]}
@@ -670,4 +861,12 @@ def meta(con) -> dict:
         )
     ]
     services = [r[0] for r in con.execute("SELECT DISTINCT service FROM sessions ORDER BY 1")]
-    return {"min": mn, "max": mx, "projects": projects, "services": services, "tz": "America/Denver"}
+    return {
+        "min": mn,
+        "max": mx,
+        "projects": projects,
+        "services": services,
+        "tz": "America/Denver",
+        "rooms": [{"slug": r["slug"], "title": r["title"], "order": r["order"], "projects": r["projects"]} for r in rooms or []],
+        "lod": {"levels": list(LEVELS), "coarse_min_spp": COARSE_MIN_SPP, "fine_max_spp": FINE_MAX_SPP},
+    }

@@ -5,10 +5,14 @@ from tix/web. No endpoint takes SQL from the client: every parameter is parsed, 
 and bound. Bad input answers 400 with a fixed message; anything unexpected answers 500 with
 "internal error" and the details go to the server's stderr only.
 
-  GET /api/meta                         data extent, project names, services
-  GET /api/bins?t0&t1&n[&long&project&service&q]
-  GET /api/rows?t0&t1&width[&v0&v1&day&long&project&service&q&max_rows]
-  GET /api/children?roots=SID,SID&t0&t1&width[&v0&v1&day&long]
+  GET /api/meta                         data extent, project names, services, rooms, level thresholds
+  GET /api/bins?t0&t1&n[&long&project&service&q&tokens=0]
+  GET /api/rows?t0&t1&width[&v0&v1&s0&s1&lod&long&project&service&q&max_rows]
+  GET /api/children?roots=SID,SID&t0&t1&width[&v0&v1&s0&s1&lod&long]
+
+`lod` pins a level (coarse | medium | fine); otherwise the level follows seconds per pixel of
+t0..t1 over `width`. `s0&s1` is a time selection: rows get `sw` / `sa`, wall and agent seconds
+of activity inside it. Rooms come from `<vault>/desk/rooms/*.md` (see tix/rooms.py).
 """
 
 from __future__ import annotations
@@ -22,14 +26,12 @@ import sqlite3
 import sys
 import threading
 import traceback
-from datetime import datetime, time, timedelta
-from zoneinfo import ZoneInfo
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import db, gantt, query
+from . import db, query, rooms as roomsmod
 from .query import BadRequest
 
 WEB = Path(__file__).parent / "web"
@@ -42,7 +44,6 @@ T_MIN, T_MAX = 946684800.0, 4102444800.0  # 2000-01-01 .. 2100-01-01
 MAX_SPAN = 20 * 365 * 86400.0
 SERVICE_RE = re.compile(r"^[a-z0-9\-]{1,30}(,[a-z0-9\-]{1,30}){0,9}$")
 SID_RE = re.compile(r"^[A-Za-z0-9:_.\-]{1,200}$")
-DAY_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 CACHE_MAX = 64
 
 
@@ -108,7 +109,7 @@ def parse_filter(qs) -> dict:
 
 
 def parse_view(qs, t0, t1) -> dict:
-    """Optional visible window (v0, v1) inside the drawn range, and a selected day."""
+    """Optional visible window (v0, v1) inside the drawn range, and a selection (s0, s1)."""
     out: dict = {}
     if _one(qs, "v0") is not None or _one(qs, "v1") is not None:
         v0 = _num(qs, "v0", T_MIN, T_MAX)
@@ -116,35 +117,46 @@ def parse_view(qs, t0, t1) -> dict:
         if v1 <= v0 or v0 < t0 - 1 or v1 > t1 + 1:
             raise BadRequest("v0..v1 must lie inside t0..t1")
         out["v0"], out["v1"] = v0, v1
-    d = _one(qs, "day")
-    if d is not None:
-        m = DAY_RE.match(d)
-        if not m:
-            raise BadRequest("bad day")
-        try:
-            z = ZoneInfo(gantt.TZ)
-            d0 = datetime(int(m[1]), int(m[2]), int(m[3]), tzinfo=z)
-            d1 = datetime.combine(d0.date() + timedelta(days=1), time(), z)
-        except ValueError:
-            raise BadRequest("bad day") from None
-        out["day"] = (d0.timestamp(), d1.timestamp())
+    if _one(qs, "s0") is not None or _one(qs, "s1") is not None:
+        s0 = _num(qs, "s0", T_MIN, T_MAX)
+        s1 = _num(qs, "s1", T_MIN, T_MAX)
+        if s1 <= s0:
+            raise BadRequest("s1 must be after s0")
+        out["sel"] = (s0, s1)
     return out
 
 
-def handle_api(con: sqlite3.Connection, path: str, qs: dict) -> dict:
+def parse_lod(qs) -> str | None:
+    v = _one(qs, "lod")
+    if v is not None and v not in query.LEVELS:
+        raise BadRequest("bad lod")
+    return v
+
+
+def handle_api(con: sqlite3.Connection, path: str, qs: dict, rooms=None) -> dict:
     if path == "/api/meta":
-        return query.meta(con)
+        return query.meta(con, rooms)
     long_wait = _num(qs, "long", 1, 1440, 30.0) * 60
     if path == "/api/bins":
         t0, t1 = parse_window(qs)
         n = _num(qs, "n", 1, 2000, integer=True)
-        return query.bins(con, t0, t1, n, long_wait, **parse_filter(qs))
+        with_tokens = _one(qs, "tokens") != "0"
+        return query.bins(con, t0, t1, n, long_wait, with_tokens=with_tokens, **parse_filter(qs))
     if path == "/api/rows":
         t0, t1 = parse_window(qs)
         width = _num(qs, "width", 200, 4000, integer=True)
         max_rows = _num(qs, "max_rows", 10, 400, 120, integer=True)
         return query.rows(
-            con, t0, t1, width, long_wait, max_rows=max_rows, **parse_filter(qs), **parse_view(qs, t0, t1)
+            con,
+            t0,
+            t1,
+            width,
+            long_wait,
+            max_rows=max_rows,
+            lod=parse_lod(qs),
+            rooms=rooms,
+            **parse_filter(qs),
+            **parse_view(qs, t0, t1),
         )
     if path == "/api/children":
         t0, t1 = parse_window(qs)
@@ -152,7 +164,7 @@ def handle_api(con: sqlite3.Connection, path: str, qs: dict) -> dict:
         roots = (_one(qs, "roots", required=True) or "").split(",")
         if len(roots) > 50 or not all(SID_RE.match(r) for r in roots):
             raise BadRequest("bad roots")
-        return query.children(con, roots, t0, t1, width, long_wait, **parse_view(qs, t0, t1))
+        return query.children(con, roots, t0, t1, width, long_wait, lod=parse_lod(qs), **parse_view(qs, t0, t1))
     raise BadRequest("unknown endpoint")
 
 
@@ -160,8 +172,9 @@ def handle_api(con: sqlite3.Connection, path: str, qs: dict) -> dict:
 
 
 class App:
-    def __init__(self, db_path: str):
+    def __init__(self, db_path: str, vault=None):
         self.db_path = db_path
+        self.vault = vault
         self.cache: OrderedDict = OrderedDict()
         self.lock = threading.Lock()
 
@@ -176,7 +189,7 @@ class App:
         return tuple(out)
 
     def api(self, path: str, qs: dict) -> bytes:
-        key = (path, tuple(sorted((k, tuple(v)) for k, v in qs.items())), self.stamp())
+        key = (path, tuple(sorted((k, tuple(v)) for k, v in qs.items())), self.stamp(), roomsmod.stamp(self.vault))
         with self.lock:
             hit = self.cache.get(key)
             if hit is not None:
@@ -186,7 +199,7 @@ class App:
         try:
             if not query.have_states(con):
                 raise BadRequest("this store has no states table: run `tix states --rebuild`")
-            body = json.dumps(handle_api(con, path, qs), separators=(",", ":")).encode()
+            body = json.dumps(handle_api(con, path, qs, roomsmod.load_rooms(self.vault)), separators=(",", ":")).encode()
         finally:
             con.close()
         with self.lock:
@@ -273,7 +286,7 @@ def make_handler(app: App, allowed: frozenset | None = None):
     return H
 
 
-def main(db_path, host="127.0.0.1", port=8765, allow_hosts=()):
+def main(db_path, host="127.0.0.1", port=8765, allow_hosts=(), vault=None):
     con = db.connect(db_path, readonly=True)
     if not query.have_states(con):
         print("warning: no states table in this store; run `tix states --rebuild`", file=sys.stderr)
@@ -282,7 +295,7 @@ def main(db_path, host="127.0.0.1", port=8765, allow_hosts=()):
         if n == 0:
             print("warning: states is empty; run `tix states --rebuild`", file=sys.stderr)
     con.close()
-    srv = ThreadingHTTPServer((host, port), make_handler(App(str(db_path)), allowed_hosts(host, allow_hosts)))
+    srv = ThreadingHTTPServer((host, port), make_handler(App(str(db_path), roomsmod.vault_path(vault)), allowed_hosts(host, allow_hosts)))
     srv.daemon_threads = True
     print(f"tix serve: http://{host}:{srv.server_address[1]}/", file=sys.stderr, flush=True)
     try:

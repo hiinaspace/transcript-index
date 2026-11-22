@@ -112,7 +112,7 @@ def cmd_states(a):
 def cmd_serve(a):
     from . import serve
 
-    serve.main(a.db, a.host, a.port, a.allow_host)
+    serve.main(a.db, a.host, a.port, a.allow_host, vault=a.vault)
 
 
 GROUPS = report.GROUPS
@@ -699,6 +699,11 @@ def main(argv=None):
         default=[],
         metavar="NAME",
         help="also answer to this Host name (repeatable); others get 403",
+    )
+    s.add_argument(
+        "--vault",
+        metavar="DIR",
+        help="notes vault whose desk/rooms/*.md group projects into rooms (default $TIX_VAULT or ~/org)",
     )
     s.set_defaults(f=cmd_serve)
 

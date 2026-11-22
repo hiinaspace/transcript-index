@@ -4,6 +4,7 @@ import sqlite3
 import threading
 import urllib.error
 import urllib.request
+from pathlib import Path
 from http.server import ThreadingHTTPServer
 
 import pytest
@@ -436,22 +437,176 @@ def test_rows_summaries_cover_visible_window_only():
     assert r["threads"] == 1
 
 
-def test_rows_day_activity_uses_whole_tree():
+def test_rows_selection_metrics_use_whole_tree():
     con = mkdb(":memory:")
-    # the root only waits; its subagent works during the selected day
+    # the root only waits; its subagent works for 800 s, 300 of them inside the selection
     add_session(con, "claude-code:R", T0, T0 + 5000, [("tool", T0, T0 + 5000, "Agent")])
     add_session(con, "claude-code:S", T0 + 100, T0 + 900, [("inference", T0 + 100, T0 + 900, "m")], parent="claude-code:R")
-    r = query.rows(con, T0, T0 + 5000, 1000, 1800, day=(T0 - 10, T0 + 3000))
+    r = query.rows(con, T0, T0 + 5000, 1000, 1800, sel=(T0 + 600, T0 + 3000))
     p = r["projects"][0]
-    assert p["ld"] == pytest.approx(T0 + 900, abs=1.0)
-    assert p["rows"][0]["ld"] == pytest.approx(T0 + 900, abs=1.0)
+    assert (p["sw"], p["sa"]) == (300, 300)
+    assert (p["rows"][0]["sw"], p["rows"][0]["sa"]) == (300, 300)
+    r = query.rows(con, T0, T0 + 5000, 1000, 1800)
+    assert "sw" not in r["projects"][0]
+    k = query.children(con, ["claude-code:R"], T0, T0 + 5000, 1000, 1800, sel=(T0, T0 + 200))["children"]["claude-code:R"]
+    assert (k[0]["sw"], k[0]["sa"]) == (100, 100)
 
 
-def test_day_param_covers_the_whole_local_day(server):
-    t = 1795000000  # a Denver day boundary lies near here; any valid day must give a full-day range
-    s, b = get(server, f"/api/rows?t0={T0}&t1={T0 + 1000}&width=500&day=2026-11-19")
-    assert s == 200
-    s, b = get(server, f"/api/rows?t0={T0}&t1={T0 + 1000}&width=500&day=2026-13-40")
-    assert s == 400
-    assert serve.parse_view({"day": ["2026-11-19"]}, 0, 1)["day"][1] - serve.parse_view({"day": ["2026-11-19"]}, 0, 1)["day"][0] == 86400
-    assert t
+def test_selection_params_validated(server):
+    ok = f"/api/rows?t0={T0}&t1={T0 + 1000}&width=500&s0={T0 + 10}&s1={T0 + 200}"
+    s, b = get(server, ok)
+    assert s == 200 and json.loads(b)["projects"][0]["sw"] >= 0
+    for bad in (f"&s0={T0 + 10}", f"&s0={T0 + 50}&s1={T0 + 40}", "&s0=x&s1=2", "&day=2026-11-19&lod=nope"):
+        s, b = get(server, f"/api/rows?t0={T0}&t1={T0 + 1000}&width=500{bad}")
+        assert s == 400, bad
+        assert set(json.loads(b)) == {"error"}
+
+
+def test_level_thresholds_and_pin():
+    assert query.level_for(query.COARSE_MIN_SPP) == "coarse"
+    assert query.level_for(query.COARSE_MIN_SPP - 1) == "medium"
+    assert query.level_for(query.FINE_MAX_SPP) == "medium"
+    assert query.level_for(query.FINE_MAX_SPP - 1) == "fine"
+    assert query.level_for(1e6, "fine") == "fine" and query.level_for(1, "coarse") == "coarse"
+    assert query.level_for(1, "bogus") == "fine"
+
+
+def build_year_db(n_projects=6, per=40):
+    con = mkdb(":memory:")
+    rng = random.Random(3)
+    k = 0
+    for pj in range(n_projects + 1):
+        for _ in range(per):
+            a = T0 + rng.uniform(0, 60 * 86400)
+            sp = [("inference", a, a + 600, "m"), ("tool", a + 600, a + 1500, "Bash")]
+            add_session(con, f"claude-code:y{k}", a, a + 2000, sp, project=None if pj == n_projects else f"p{pj}")
+            k += 1
+    return con
+
+
+ROOMS = [
+    {"slug": "b", "title": "Second", "order": 2.0, "projects": ["p3", "p4", "p0"]},
+    {"slug": "a", "title": "First", "order": 1.0, "projects": ["p0", "p1", "ghost"]},
+]
+
+
+def test_coarse_level_groups_rooms_and_projects():
+    con = build_year_db()
+    r = query.rows(con, T0, T0 + 60 * 86400, 1500, 1800, rooms=sorted(ROOMS, key=lambda x: x["order"]))
+    assert r["level"] == "coarse" and "projects" not in r
+    titles = [x["title"] for x in r["rooms"]]
+    assert titles == ["First", "Second", "(other)", "(no project)"]
+    by = {x["title"]: [p["name"] for p in x["projects"]] for x in r["rooms"]}
+    assert set(by["First"]) == {"p0", "p1"} and set(by["Second"]) == {"p3", "p4"}  # p0 only in its first room
+    assert set(by["(other)"]) == {"p2", "p5"} and by["(no project)"] == ["(no project)"]
+    for room in r["rooms"]:
+        assert room["wall"] <= room["wall_sum"] + 1 and room["agent"] == sum(p["agent"] for p in room["projects"])
+        for p in room["projects"]:
+            assert p["iv"] and all(len(v) == 4 and v[3] in (1, 2, 3, 4) for v in p["iv"])
+            assert p["wall"] > 0 and p["roots"] > 0
+    assert r["rects"] == sum(len(p["iv"]) for x in r["rooms"] for p in x["projects"]) <= query.COARSE_BUDGET
+
+
+def test_coarse_without_rooms_is_one_all_room():
+    con = build_year_db(3, 5)
+    r = query.rows(con, T0, T0 + 60 * 86400, 1500, 1800)
+    assert [x["title"] for x in r["rooms"]] == ["(all)"]
+    assert len(r["rooms"][0]["projects"]) == 4
+
+
+def test_coarse_hours_equal_medium_hours_and_selection_matches():
+    con = build_year_db(3, 20)
+    lo, hi = T0, T0 + 60 * 86400
+    sel = (T0 + 10 * 86400, T0 + 20 * 86400)
+    c = query.rows(con, lo, hi, 1500, 1800, sel=sel)
+    m = query.rows(con, lo, hi, 1500, 1800, lod="medium", sel=sel)
+    assert c["level"] == "coarse" and m["level"] == "medium"
+    cp = {p["name"]: p for x in c["rooms"] for p in x["projects"]}
+    mp = {p["name"]: p for p in m["projects"]}
+    assert set(cp) == set(mp)
+    for n in cp:
+        for key in ("wall", "agent", "sw", "sa", "roots"):
+            assert cp[n][key] == mp[n][key], (n, key)
+
+
+def test_coarse_runs_conserve_activity():
+    con = build_year_db(2, 30)
+    r = query.rows(con, T0, T0 + 60 * 86400, 1500, 1800, lod="coarse")
+    cs = r["cs"]
+    # every active second of a project lies in a run (runs never invent or lose columns)
+    for room in r["rooms"]:
+        for p in room["projects"]:
+            cols = {c for a, b, _k, _l in p["iv"] for c in range(a, b)}
+            segs = con.execute(
+                "SELECT t0, t1 FROM states WHERE state IN ('inference','tool') AND sid IN"
+                " (SELECT sid FROM sessions WHERE coalesce(project, '(no project)') = ?)",
+                (p["name"],),
+            ).fetchall()
+            want = {int((a - T0) // cs) for a, b in segs} | {int((b - T0 - 1e-6) // cs) for a, b in segs}
+            assert want <= cols, p["name"]
+
+
+def test_coarse_rows_respect_budget(monkeypatch):
+    monkeypatch.setattr(query, "COARSE_BUDGET", 60)
+    con = build_year_db(8, 30)
+    r = query.rows(con, T0, T0 + 60 * 86400, 2000, 1800)
+    assert r["level"] == "coarse" and 0 < r["rects"] <= 60
+
+
+def test_lod_pin_changes_response_shape():
+    con = build_rows_db()
+    assert "rooms" in query.rows(con, T0, T0 + 5000, 1000, 1800, lod="coarse")
+    assert query.rows(con, T0, T0 + 5000, 1000, 1800, lod="medium")["mode"] == "cols"
+    assert query.rows(con, T0, T0 + 5000, 1000, 1800, lod="fine")["mode"] == "raw"
+
+
+def write_vault(root):
+    d = root / "desk" / "rooms"
+    d.mkdir(parents=True)
+    (d / "alpha.md").write_text(
+        "---\ntitle: Alpha room\norder: 2\nprojects: [p1, \"p2\", 'p-3']\nsurfaces:\n  - {label: x, image: y}\nupdated: 2026-01-01\n---\nbody\nprojects: [nope]\n"
+    )
+    (d / "beta.md").write_text("---\ntitle: Beta\norder: 1\nprojects: [q1]\n---\n")
+    (d / "empty.md").write_text("---\ntitle: No projects\norder: 0\n---\n")
+    (d / "plain.md").write_text("no frontmatter\n")
+    (d / "noorder.md").write_text("---\nprojects: [z]\n---\n")
+    return root
+
+
+def test_rooms_parser_and_ordering(tmp_path):
+    from tix import rooms
+
+    got = rooms.load_rooms(write_vault(tmp_path))
+    assert [r["slug"] for r in got] == ["beta", "alpha", "noorder"]
+    assert got[1] == {"slug": "alpha", "title": "Alpha room", "order": 2.0, "projects": ["p1", "p2", "p-3"]}
+    assert got[2]["title"] == "noorder" and got[2]["projects"] == ["z"]
+    assert rooms.load_rooms(tmp_path / "missing") == [] and rooms.load_rooms(None) == []
+    assert rooms.parse_front("projects: [a]") == {}  # no fence
+    assert rooms.vault_path("/x/y") == Path("/x/y")
+
+
+def test_meta_serves_rooms_and_thresholds(tmp_path):
+    vault = write_vault(tmp_path / "vault")
+    path = tmp_path / "m.db"
+    con = mkdb(path)
+    add_session(con, "claude-code:R", T0, T0 + 5000, [("inference", T0, T0 + 600, "m")], project="p1")
+    con.commit()
+    con.close()
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), serve.make_handler(serve.App(str(path), vault)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        meta = json.loads(get(base, "/api/meta")[1])
+        assert [r["slug"] for r in meta["rooms"]] == ["beta", "alpha", "noorder"]
+        assert meta["lod"]["levels"] == ["coarse", "medium", "fine"]
+        r = json.loads(get(base, f"/api/rows?t0={T0}&t1={T0 + 90 * 86400}&width=1200")[1])
+        assert [x["title"] for x in r["rooms"]] == ["Alpha room"]
+        (vault / "desk" / "rooms" / "alpha.md").write_text("---\ntitle: Renamed\norder: 1\nprojects: [p1]\n---\n")
+        r = json.loads(get(base, f"/api/rows?t0={T0}&t1={T0 + 90 * 86400}&width=1200")[1])
+        assert [x["title"] for x in r["rooms"]] == ["Renamed"]  # edits invalidate the response cache
+    finally:
+        srv.shutdown()
+
+
+def test_no_vault_gives_no_rooms(server):
+    assert json.loads(get(server, "/api/meta")[1])["rooms"] == []
