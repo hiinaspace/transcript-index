@@ -271,3 +271,187 @@ def test_missing_states_table_is_a_clean_error(tmp_path):
     app = serve.App(str(path))
     with pytest.raises(query.BadRequest):
         app.api("/api/meta", {})
+
+
+# ---------------------------------------------------------------- review follow-ups
+
+
+def test_js_time_helpers_every_day():
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    r = subprocess.run(
+        [node, str(Path(__file__).parent / "js" / "time_check.js")], capture_output=True, text=True, timeout=60
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_precedence_uses_original_span_start():
+    """Bash starts first, Agent second, a window opens while both are open: `tix util` and
+    the materialized states must both keep Bash (the earlier start), not tie on the clip."""
+    con = mkdb(":memory:")
+    spans = [("tool", T0 + 10, T0 + 500, "Bash"), ("tool", T0 + 20, T0 + 400, "Agent")]
+    add_session(con, "claude-code:a", T0, T0 + 600, spans)
+    ts = states.tspans(con.execute("SELECT sid, t0, t1, kind, name, ref, detail FROM spans").fetchall())
+    lo = util.epoch(iso(T0 + 100))
+    hi = util.epoch(iso(T0 + 300))
+    segs = util.partition(ts, lo, hi)
+    assert [(s[2], s[3]) for s in segs] == [("tool", "Bash")]
+    ser = query.bin_states(con, T0 + 100, T0 + 300, 1)
+    want = dict(util.buckets(segs)[0])
+    assert sum(ser["tool"]) * 200 == pytest.approx(want["tool"])
+    row = con.execute(
+        "SELECT name FROM states WHERE state='tool' AND t0 <= ? AND t1 >= ?",
+        (util.epoch(iso(T0 + 150)), util.epoch(iso(T0 + 250))),
+    ).fetchone()
+    assert row[0] == "Bash"
+
+
+def test_bins_full_precision():
+    con = mkdb(":memory:")
+    add_session(con, "claude-code:a", T0, T0 + 86400, [("inference", T0 + 100, T0 + 120, "m")])
+    r = query.bins(con, T0, T0 + 86400, 1, 1800)
+    assert sum(r["series"]["inference"]) * r["w"] == pytest.approx(20.0, abs=1e-6)
+
+
+def test_dense_rows_respect_rect_budget():
+    con = mkdb(":memory:")
+    rng = random.Random(5)
+    k = 0
+    for pj in range(12):
+        for i in range(40):
+            sp = [("inference" if j % 2 else "tool", T0 + j * 400, T0 + j * 400 + 400, "m" if j % 2 else "Bash") for j in range(20)]
+            add_session(con, f"claude-code:d{k}", T0, T0 + 8000, sp, project=f"p{pj}")
+            k += 1
+    r = query.rows(con, T0, T0 + 8000, 1600, 1800, max_rows=400, per_project=400)
+    assert r["rects"] <= query.RECT_BUDGET
+    assert sum(len(x["iv"]) + len(x["sub"]) for p in r["projects"] for x in p["rows"]) <= query.RECT_BUDGET
+
+
+def test_malformed_span_timestamp_does_not_abort_ingest():
+    from tix import model
+
+    con = mkdb(":memory:")
+    s = model.Session(sid="claude-code:bad", service="claude-code", vendor="anthropic", source="cc-jsonl", native_id="bad", kind="interactive")
+    s.add(model.Msg(role="user", kind="text", text="synthetic searchable zebra", ts=iso(T0)))
+    s.add(model.Msg(role="assistant", kind="text", text="reply", ts=iso(T0 + 100)))
+    s.spans = [model.Span(iso(T0 + 1), iso(T0 + 50), "inference", "m"), model.Span("not-a-time", "also bad", "tool", "Bash")]
+    model.write(con, s)
+    assert con.execute("SELECT count(*) FROM messages WHERE sid='claude-code:bad'").fetchone()[0] == 2
+    assert con.execute("SELECT count(*) FROM states WHERE sid='claude-code:bad' AND state='inference'").fetchone()[0] == 1
+
+
+def test_host_header_checked(tmp_path):
+    path = tmp_path / "t.db"
+    con = mkdb(path)
+    con.commit()
+    con.close()
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), serve.make_handler(serve.App(str(path)), serve.allowed_hosts("127.0.0.1", ["viewer.example"])))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+
+    def req(host, p="/api/meta"):
+        r = urllib.request.Request(f"http://127.0.0.1:{port}{p}", headers={"Host": host})
+        try:
+            with urllib.request.urlopen(r) as x:
+                return x.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    try:
+        for h in ("localhost", f"localhost:{port}", "127.0.0.1", "[::1]:9", "viewer.example:8765", "VIEWER.example"):
+            assert req(h) != 403, h
+        for h in ("evil.example", "evil.example:80", "127.0.0.1.evil.example", "", "localhost.evil.test"):
+            assert req(h) == 403, h
+            assert req(h, "/") == 403, h
+    finally:
+        srv.shutdown()
+
+
+def test_too_many_query_fields_is_400(server):
+    qs = "&".join(f"a{i}=1" for i in range(60))
+    s, b = get(server, f"/api/bins?t0={T0}&t1={T0 + 5}&n=3&{qs}")
+    assert s == 400 and "traceback" not in b.decode().lower()
+
+
+def test_states_status_on_old_store(tmp_path, capsys):
+    from types import SimpleNamespace
+
+    path = tmp_path / "old.db"
+    c = sqlite3.connect(path)
+    c.execute("CREATE TABLE sessions(sid)")
+    c.commit()
+    c.close()
+    con = db.connect(path, readonly=True)
+    assert states.cmd_states(SimpleNamespace(rebuild=False, days=None), con) == 0
+    assert "rebuild" in capsys.readouterr().out
+
+
+def test_filtered_tokens_include_usage_only_sessions():
+    con = mkdb(":memory:")
+    con.execute(
+        "INSERT INTO sessions(sid, service, vendor, source, started, ended, project) VALUES"
+        " ('agentsview:u','claude-code','x','agentsview',?,?,'pz')",
+        (iso(T0), iso(T0 + 1000)),
+    )
+    con.execute(
+        "INSERT INTO usage(usage_key, sid, ts, input, cache_read, cache_write, output) VALUES ('u1','agentsview:u',?,7,0,0,9)",
+        (iso(T0 + 100),),
+    )
+    r = query.bins(con, T0, T0 + 1000, 2, 1800, project="pz")
+    assert r["tokens"]["output"] == [9, 0]
+    r = query.bins(con, T0, T0 + 1000, 2, 1800, service=["claude-code"])
+    assert r["tokens"]["output"] == [9, 0]
+
+
+def test_fts_limit_counts_sessions_not_messages(monkeypatch):
+    con = build_rows_db()
+    for i in range(30):  # one session with many matching messages, then another session
+        con.execute(
+            "INSERT INTO messages(sid, seq, ts, role, kind, text) VALUES ('claude-code:R',?,?,'user','text','common word')",
+            (i, iso(T0 + 20)),
+        )
+    con.execute(
+        "INSERT INTO messages(sid, seq, ts, role, kind, text) VALUES ('claude-code:Q',0,?,'user','text','common word')",
+        (iso(T0 + 20),),
+    )
+    monkeypatch.setattr(query, "FTS_MAX_SESSIONS", 5)
+    hit = query.fts_sessions(con, "common word", T0, T0 + 5000)
+    assert {"claude-code:R", "claude-code:Q"} <= hit
+
+
+def test_rows_summaries_cover_visible_window_only():
+    con = mkdb(":memory:")
+    # active 0..100 (before the visible window) and 1000..1100 (inside); window padded by 500 each side
+    add_session(con, "claude-code:early", T0, T0 + 1000, [("inference", T0, T0 + 100, "m")], project="a")
+    add_session(con, "claude-code:vis", T0, T0 + 2000, [("inference", T0 + 1000, T0 + 1100, "m")], project="b")
+    r = query.rows(con, T0 + 500, T0 + 2500, 1000, 1800, v0=T0 + 1000, v1=T0 + 2000)
+    names = {p["name"]: p for p in r["projects"]}
+    assert "a" not in names  # ended before the visible window
+    assert names["b"]["wall"] == 100 and names["b"]["agent"] == 100
+    assert r["threads"] == 1
+
+
+def test_rows_day_activity_uses_whole_tree():
+    con = mkdb(":memory:")
+    # the root only waits; its subagent works during the selected day
+    add_session(con, "claude-code:R", T0, T0 + 5000, [("tool", T0, T0 + 5000, "Agent")])
+    add_session(con, "claude-code:S", T0 + 100, T0 + 900, [("inference", T0 + 100, T0 + 900, "m")], parent="claude-code:R")
+    r = query.rows(con, T0, T0 + 5000, 1000, 1800, day=(T0 - 10, T0 + 3000))
+    p = r["projects"][0]
+    assert p["ld"] == pytest.approx(T0 + 900, abs=1.0)
+    assert p["rows"][0]["ld"] == pytest.approx(T0 + 900, abs=1.0)
+
+
+def test_day_param_covers_the_whole_local_day(server):
+    t = 1795000000  # a Denver day boundary lies near here; any valid day must give a full-day range
+    s, b = get(server, f"/api/rows?t0={T0}&t1={T0 + 1000}&width=500&day=2026-11-19")
+    assert s == 200
+    s, b = get(server, f"/api/rows?t0={T0}&t1={T0 + 1000}&width=500&day=2026-13-40")
+    assert s == 400
+    assert serve.parse_view({"day": ["2026-11-19"]}, 0, 1)["day"][1] - serve.parse_view({"day": ["2026-11-19"]}, 0, 1)["day"][0] == 86400
+    assert t

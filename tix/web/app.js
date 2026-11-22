@@ -20,13 +20,17 @@ const head = $('head'), body = $('c'), tip = $('tip');
 let W = 1200, PW = 900;
 
 // ---------------------------------------------------------------- time helpers (America/Denver)
-const dtf = new Intl.DateTimeFormat('en-GB', {timeZone: TZ, weekday: 'short', day: 'numeric', month: 'short',
+// Numeric parts only: month and weekday names come from our own tables, never from the locale
+// (en-GB spells September "Sept").
+const dtf = new Intl.DateTimeFormat('en-GB', {timeZone: TZ, day: 'numeric', month: 'numeric',
   year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'});
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const WDN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 function parts(ep) {
   const o = {};
   for (const p of dtf.formatToParts(new Date(ep * 1000))) o[p.type] = p.value;
-  o.mi = MON.indexOf(o.month); o.d = +o.day; o.y = +o.year; o.h = +o.hour; o.mn = +o.minute;
+  o.mi = +o.month - 1; o.d = +o.day; o.y = +o.year; o.h = +o.hour; o.mn = +o.minute;
+  o.month = MON[o.mi]; o.weekday = WDN[new Date(Date.UTC(o.y, o.mi, o.d)).getUTCDay()];
   return o;
 }
 const offAt = ep => { const o = parts(ep); return Date.UTC(o.y, o.mi, o.d, o.h, o.mn, +o.second) / 1000 - Math.floor(ep); };
@@ -98,35 +102,50 @@ const filterQS = () => { const f = parseFilter(S.text); return Object.entries(f)
 const LADDER = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400];
 function scheduleLoad(delay = 150) { clearTimeout(loadTimer); loadTimer = setTimeout(load, delay); }
 
+const MAX_WIDTH = 4000;   // the server's limit on the sampling width
 async function load() {
   const span = S.t1 - S.t0;
-  const key = filterQS() + '|' + [...S.expanded].sort().join(',');
-  if (fetched && fetched.key === key && S.t0 >= fetched.f0 && S.t1 <= fetched.f1 &&
-      span / fetched.vspan > 0.6 && span / fetched.vspan < 1.7) { setStatus(); return; }
-  const f0 = S.t0 - span * 0.25, f1 = S.t1 + span * 0.25, fs = f1 - f0;
-  const px = Math.round(PW * 1.5);
+  const fq = filterQS() + (S.day ? `&day=${S.day}` : '');
+  const key = fq + '|' + [...S.expanded].sort().join(',');
+  // Every load invalidates what is in flight; a response is installed only if it is still the
+  // newest request. Summaries are for the visible window, so any change of view refetches.
+  const me = ++seq;
+  if (aborter) aborter.abort();
+  aborter = null;
+  if (fetched && fetched.key === key && fetched.v0 === S.t0 && fetched.v1 === S.t1) { setStatus(); return; }
+  const f0 = S.t0 - span * 0.25, f1 = S.t1 + span * 0.25, fs = f1 - f0;   // padding is for drawing only
+  const px = Math.max(200, Math.min(MAX_WIDTH, Math.round(PW * 1.5)));
   const want = fs / Math.max(50, px / 3);
   const bin = LADDER.find(b => b >= want) || Math.ceil(want / 86400) * 86400;
   const b0 = Math.floor(f0 / bin) * bin;
   const n = Math.min(2000, Math.ceil((f1 - b0) / bin));
-  const fq = filterQS();
-  const me = ++seq;
-  if (aborter) aborter.abort();
   aborter = new AbortController();
   const sig = aborter.signal;
   stat.className = ''; stat.textContent = 'loading…';
   const started = performance.now();
   const get = async u => { const r = await fetch(u, {signal: sig}); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'request failed'); return j; };
+  const win = `t0=${f0.toFixed(1)}&t1=${f1.toFixed(1)}&v0=${S.t0.toFixed(1)}&v1=${S.t1.toFixed(1)}&width=${px}`;
   try {
-    const roots = [...S.expanded].join(',');
-    const [bins, rows, kids] = await Promise.all([
-      get(`/api/bins?t0=${b0}&t1=${b0 + n * bin}&n=${n}${fq}`),
-      get(`/api/rows?t0=${f0.toFixed(1)}&t1=${f1.toFixed(1)}&width=${px}${fq}`),
-      roots ? get(`/api/children?roots=${encodeURIComponent(roots)}&t0=${f0.toFixed(1)}&t1=${f1.toFixed(1)}&width=${px}`) : null]);
+    const [bins, rows] = await Promise.all([
+      get(`/api/bins?t0=${b0}&t1=${b0 + n * bin}&n=${n}${filterQS()}`),
+      get(`/api/rows?${win}${fq}`)]);
     if (me !== seq) return;            // a newer request superseded this one
-    fetched = {f0, f1, vspan: span, key, bins, rows, kids: kids ? kids.children : {}, ms: Math.round(performance.now() - started)};
+    // expanded rows: only roots on screen, at most 50 per request; a failure here keeps rows and bins
+    const shown = new Set(rows.projects.flatMap(p => p.rows.map(x => x.sid)));
+    const roots = [...S.expanded].filter(x => shown.has(x));
+    const kids = {};
+    let kidsErr = null;
+    for (let i = 0; i < roots.length; i += 50) {
+      try {
+        const k = await get(`/api/children?roots=${encodeURIComponent(roots.slice(i, i + 50).join(','))}&${win}${S.day ? `&day=${S.day}` : ''}`);
+        Object.assign(kids, k.children);
+      } catch (e) { if (e.name === 'AbortError') throw e; kidsErr = e.message; }
+    }
+    if (me !== seq) return;
+    fetched = {key, v0: S.t0, v1: S.t1, bins, rows, kids, ms: Math.round(performance.now() - started)};
     prepare();
     setStatus(); draw();
+    if (kidsErr) { stat.className = 'err'; stat.textContent = 'subagents: ' + kidsErr; }
   } catch (e) {
     if (e.name === 'AbortError' || me !== seq) return;
     stat.className = 'err'; stat.textContent = e.message;
@@ -136,47 +155,30 @@ function setStatus() {
   if (!fetched) return;
   const r = fetched.rows;
   stat.className = '';
-  stat.textContent = `${r.threads} threads · ${r.mode === 'raw' ? 'raw states' : 'binned rows'} · ${fetched.ms} ms`;
+  stat.textContent = `${r.threads} threads · ${r.mode === 'raw' ? 'raw states' : 'binned rows'} · ${fetched.ms} ms` +
+    (r.more_projects ? ` · ${r.more_projects} smaller projects not shown` : '');
 }
 
-// order of projects/rows is data-dependent only through the selected day
+// Row order depends on the selected day only through `ld`, which the server computes from every
+// thread of the session tree (not from the drawn rectangles).
+const byLd = (a, b) => (b.ld != null) - (a.ld != null) || (b.ld || 0) - (a.ld || 0);
 function prepare() {
   const r = fetched.rows;
-  r.projects.forEach((p, i) => { p.i = i; p.rows.forEach((x, j) => { x.id = j; }); p.base = p.rows.slice(); });
+  r.projects.forEach(p => { p.base = p.rows.slice(); });
   r.base = r.projects.slice();
   applySort();
 }
-function activeEnd(row, ds, de, base) {
-  let best = null;
-  for (const v of row.iv) {
-    if (!ACTIVE.has(STATES[v[2]])) continue;
-    const a = base + v[0], b = base + v[1];
-    if (a < de && b > ds) { const x = Math.min(b, de); if (best === null || x > best) best = x; }
-  }
-  return best;
-}
 function applySort() {
   if (!fetched) return;
-  const r = fetched.rows, base = r.t0;
-  const ds = S.day ? dayFromKey(S.day) : null, de = ds ? addDays(ds, 1) : null;
-  for (const p of r.projects) {
-    p.ld = null;
-    for (const x of p.base) {
-      x.ld = ds ? activeEnd(x, ds, de, base) : null;
-      if (x.ld !== null && (p.ld === null || x.ld > p.ld)) p.ld = x.ld;
-    }
-  }
+  const r = fetched.rows, sorted = !!S.day;
   r.projects = r.base.slice();
-  if (ds) {
-    r.projects.sort((a, b) => (b.ld !== null) - (a.ld !== null) || (b.ld || 0) - (a.ld || 0));
-    for (const p of r.projects) {
-      const big = p.base.filter(x => !x.agg).sort((a, b) => (b.ld !== null) - (a.ld !== null) || (b.ld || 0) - (a.ld || 0));
-      p.rows = [...big, ...p.base.filter(x => x.agg)];
-    }
+  if (sorted) {
+    r.projects.sort(byLd);
+    for (const p of r.projects) p.rows = [...p.base.filter(x => !x.agg).sort(byLd), ...p.base.filter(x => x.agg)];
   } else for (const p of r.projects) p.rows = p.base.slice();
   for (const p of r.projects) {
-    p.dim = !!ds && p.ld === null;
-    for (const x of p.rows) x.dim = !!ds && x.ld === null;
+    p.dim = sorted && p.ld == null;
+    for (const x of p.rows) x.dim = sorted && x.ld == null;
   }
 }
 
@@ -215,9 +217,12 @@ function buildTicks() {
   // tier B: dates, clickable. Pick the finest of 1 day, 1 week, 1 month that leaves room.
   const dayPx = 86400 * pxs;
   const unit = dayPx >= 62 ? 'day' : dayPx * 7 >= 62 ? 'week' : 'month';
-  let e = dayStart(S.t0 - 86400);
   const lines = [];
-  for (let guard = 0; e < S.t1 + 86400 * 31 && guard < 400; guard++, e = addDays(e, 1)) {
+  // step by the tick unit itself, so a three-year window gets ticks all the way across
+  let e = dayStart(S.t0 - 86400), my = 0, mm = 0;
+  if (unit === 'week') { const o0 = parts(e + 3600); e = addDays(e, -((WDN.indexOf(o0.weekday) + 6) % 7)); }
+  if (unit === 'month') { const o0 = parts(e + 3600); my = o0.y; mm = o0.mi; e = localMidnight(my, mm, 1); }
+  for (let guard = 0; e < S.t1 + 86400 && guard < 5000; guard++) {
     const o = parts(e + 3600);
     const wd = o.weekday;
     let label = null;
@@ -226,6 +231,9 @@ function buildTicks() {
     else if (unit === 'month' && o.d === 1) label = o.mi === 0 ? `${o.month} ${o.y}` : o.month;
     const strong = unit === 'day' || (unit === 'week' && wd === 'Mon') || (unit === 'month' && o.d === 1);
     if (e >= S.t0 - 86400 && e <= S.t1) lines.push({x: X(e), strong, label, t: e, key: dayKey(e)});
+    if (unit === 'day') e = addDays(e, 1);
+    else if (unit === 'week') e = addDays(e, 7);
+    else { mm++; e = localMidnight(my + Math.floor(mm / 12), mm % 12, 1); }
   }
   let lastR = -1e9;
   for (const l of lines) {
@@ -338,7 +346,8 @@ function layoutRows() {
     p.y = y; y += PH;
     for (const x of p.rows) {
       x.y = y; y += RH; x.open = S.expanded.has(x.sid);
-      x.kids = x.open ? (fetched.kids[x.sid] || []) : [];
+      x.kids = x.open ? (fetched.kids[x.sid] || []).slice() : [];
+      if (S.day) { x.kids.sort(byLd); for (const k of x.kids) k.dim = k.ld == null; }
       if (x.open) for (const k of x.kids) { k.y = y; y += SRH; }
     }
     y += GAP;
@@ -384,7 +393,7 @@ function drawBody() {
       const x0 = X(base + v[0]), x1 = X(base + v[1]), h = Math.max(1.5, Math.min(v[2], 8));
       g.fillStyle = COL[states[v[3]]]; g.fillRect(x0, x.y + RH - 2 - h, Math.max(x1 - x0, 1), h);
     }
-    if (x.open) for (const k of x.kids) { g.globalAlpha = dim; drawBars(g, k.iv, base, k.y + 3, 10, dim, states); }
+    if (x.open) for (const k of x.kids) { const kd = (dim < 1 || k.dim) ? dimA : 1; g.globalAlpha = kd; drawBars(g, k.iv, base, k.y + 3, 10, kd, states); }
   }
   g.restore(); g.globalAlpha = 1;
   g.fillStyle = '#14161b'; g.fillRect(0, 0, LW, layout.H);
@@ -411,6 +420,7 @@ function drawBody() {
       g.fillText((can ? (x.open ? '▾ ' : '▸ ') : '') + trunc(lab, LW - hw2 - 44 - g.measureText(suf).width) + suf, can ? 8 : 16, x.y + RH / 2);
       g.textAlign = 'right'; g.fillStyle = '#6f7788'; g.fillText(hrs, LW - 8, x.y + RH / 2); g.textAlign = 'left';
       if (x.open) for (const k of x.kids) {
+        g.globalAlpha = (p.dim || x.dim || k.dim) ? dimA : 1;
         g.font = '11px system-ui,sans-serif';
         const pre = fmtT(k.t0) + '  ';
         g.fillStyle = '#6f7788'; g.fillText(pre, 30, k.y + SRH / 2);
@@ -478,7 +488,7 @@ for (const [c, id] of [[head, 'head'], [body, 'body']]) {
     const ds = dayStart(T(mx)); setView(ds, addDays(ds, 1));
   });
 }
-function setDay(key) { S.day = (key === S.day || !key) ? null : key; applySort(); saveHash(); redraw(); }
+function setDay(key) { S.day = (key === S.day || !key) ? null : key; saveHash(); scheduleLoad(0); redraw(); }
 head.addEventListener('click', e => {
   if (suppress) return;
   const rc = head.getBoundingClientRect(), t = dateLabelAt(e.clientX - rc.left, e.clientY - rc.top);
@@ -523,11 +533,11 @@ function pick(iv, base, t, tol) {
   }
   return best;
 }
-function barHtml(title, v, r) {
+function barHtml(title, v, r, cs) {
   const st = r.states[v[2]], a = r.t0 + v[0], b = r.t0 + v[1];
-  const binned = r.mode === 'cols';
+  const binned = cs != null;
   return `<b>${esc(title)}</b><div><span style="color:${COL[st]}">■</span> ${LBL[st]}${v[3] ? ' · ' + esc(v[3]) : ''}</div>` +
-    `<div class="m">${fmtT(a, b - a < 3600)}<br>${fmtD(b - a)}${binned ? ' (drawn at ' + fmtD(r.cs) + ' resolution; zoom in for exact states)' : ''}</div>`;
+    `<div class="m">${fmtT(a, b - a < 3600)}<br>${fmtD(b - a)}${binned ? ' (drawn at ' + fmtD(cs) + ' resolution; zoom in for exact states)' : ''}</div>`;
 }
 body.addEventListener('mousemove', e => {
   if (drag && drag.moved) return;
@@ -546,13 +556,13 @@ body.addEventListener('mousemove', e => {
         : `<b>${esc(x.title)}</b><div class="m">${esc(x.svc)}${x.kind === 'interactive' ? '' : ' · ' + esc(x.kind)}<br>wall ${fmtD(x.wall)}, agent-hours ${fmtD(x.agent)} in this window${x.nsub ? '<br>' + x.nsub + ' subagents: click to ' + (x.open ? 'collapse' : 'expand') : ''}</div>`;
     } else {
       const t = T(mx), tol = 6 / PW * (S.t1 - S.t0);
-      if (k) { const v = pick(k.iv, r.t0, t, tol); if (v) html = barHtml(k.title, v, r); }
+      if (k) { const v = pick(k.iv, r.t0, t, tol); if (v) html = barHtml(k.title, v, r, k.cs); }
       else {
         if (!x.open && x.sub.length && my > x.y + RH - 12) {
           const v = x.sub.find(v => t >= r.t0 + v[0] && t < r.t0 + v[1]);
           if (v) html = `<b>${v[2]} subagent${v[2] > 1 ? 's' : ''} active</b><div class="m">mostly ${LBL[r.states[v[3]]]}<br>${fmtT(r.t0 + v[0])}</div>`;
         }
-        if (!html) { const v = pick(x.iv, r.t0, t, tol); if (v) html = barHtml(x.agg ? aggLabel(x.agg) : x.title, v, r); }
+        if (!html) { const v = pick(x.iv, r.t0, t, tol); if (v) html = barHtml(x.agg ? aggLabel(x.agg) : x.title, v, r, x.cs); }
       }
     }
   }

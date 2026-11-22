@@ -40,9 +40,12 @@ def tspans(rows) -> list[util.TSpan]:
     """TSpans from `spans` rows (sid, t0, t1, kind, name, ref, detail), full_len set."""
     out = []
     for _sid, t0, t1, kind, name, ref, detail in rows:
-        sp = util.TSpan(
-            util.epoch(t0), util.epoch(t1), kind, name, json.loads(detail) if detail else {}, None, ref
-        )
+        try:  # sources keep unparseable timestamps as written; such a span is skipped
+            sp = util.TSpan(
+                util.epoch(t0), util.epoch(t1), kind, name, json.loads(detail) if detail else {}, None, ref
+            )
+        except (ValueError, TypeError):
+            continue
         sp.full_len = sp.t1 - sp.t0
         out.append(sp)
     return out
@@ -113,6 +116,10 @@ def rebuild(con: sqlite3.Connection, days: int | None = None, log=None) -> tuple
 
 def cmd_states(a, con: sqlite3.Connection) -> int:
     if not a.rebuild:
+        have = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='states'")
+        if not have.fetchone():
+            print("no states table yet: run `tix states --rebuild`")
+            return 0
         n = con.execute("SELECT count(*) FROM states").fetchone()[0]
         print(f"{n} state rows (use --rebuild to recompute)")
         return 0

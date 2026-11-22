@@ -140,8 +140,12 @@ index as `tix search`, or the phrase in a title), plus `svc:codex`. Click a date
 by that day (Esc clears), click a row with subagents to expand them. The view (window, filter, day,
 expanded rows) lives in the URL hash: `#t0=EPOCH&t1=EPOCH&f=TEXT&day=YYYY-MM-DD&x=SID,SID`
 (`#range=7d|30d|all` also works). Times are America/Denver; there is no idle-collapsing axis.
-The page loads nothing from the network and vendors no library. Bind a non-loopback `--host` only on
-a trusted LAN: there is no authentication and the page shows session titles.
+The page loads nothing from the network and vendors no library. There is no authentication and the
+page shows session titles. To stop DNS-rebinding pages from reading the index through a browser, every
+request (page and API) must carry a `Host` header naming `localhost`, `127.0.0.1`, `[::1]`, the
+`--host` address, or a name given with the repeatable `--allow-host NAME` (port ignored, case
+ignored); anything else gets 403. Serving other machines on a LAN therefore needs
+`--host 0.0.0.0 --allow-host viewer.example` (or its address), and only on a trusted LAN.
 
 ### The `states` table
 
@@ -175,16 +179,24 @@ none), `service=` (comma list), `q=`; `long=` minutes (default 30) sets the park
   of threads in that state in bin i (states: inference, tool, subagent, wait_background, wait_s, park,
   wait_other, harness; all-zero series omitted); `tokens` has uncached `input`, `cache_read`,
   `cache_write` and `output` summed from `usage` per bin. Sum of a series times the bin width is
-  thread-seconds, identical for any `n`.
-- `/api/rows?t0&t1&width[&max_rows]`: project groups (wall = union of active time, agent = sum;
+  thread-seconds, identical for any `n` (values are full precision). Token totals are resolved
+  against sessions with usage, so imported sessions without spans still count under a filter.
+- `/api/rows?t0&t1&width[&v0&v1&day&max_rows]`: project groups (wall = union of active time, agent = sum;
   active means inference, tool, wait_background, as in `tix util --gantt`) with one row per root session,
   `{sid, title, svc, kind, wall, agent, nsub, iv, sub}`. `iv` rectangles are `[a, b, state index(, name)]`,
   seconds relative to the response's `t0`; `sub` is a strip of how many subagents are active per column.
   Sessions with under 2 min of own active time and no subagents, and roots beyond the row limit
-  (30 per project, `max_rows` total, default 120), merge into one `agg` row per project. `mode` is
-  `raw` (true states, when at most 3000 and under 30 s per pixel) or `cols` (one dominant state per
-  2-pixel column, shrinking until under 6000 rectangles).
-- `/api/children?roots=SID,SID&t0&t1&width`: subagent rows of the given roots, fetched on expand.
+  (30 per project, `max_rows` total, default 120), merge into one `agg` row per project; at most 100
+  projects are returned (`more_projects` counts the rest). `[t0, t1]` is the drawn range and `[v0, v1]`
+  (default the same) the visible window: which sessions get rows, hours, `threads` and the row budget
+  are all for the visible window, the padding only supplies rectangles. `day=YYYY-MM-DD` adds `ld` to
+  rows and projects, the latest active end inside that America/Denver day over every thread of the
+  session tree (for sorting). `mode` is `raw` (true states, when at most 3000 and under 30 s per
+  pixel) or `cols` (one dominant state per column); each row carries its own `cs` (column width in s,
+  null for raw) so tooltips can say what was sampled. The ceiling of 6000 rectangles always holds: the
+  server coarsens columns, then shows fewer rows, then coarsens again.
+- `/api/children?roots=SID,SID&t0&t1&width[&v0&v1&day]`: subagent rows of up to 50 roots, fetched on
+  expand (at most 400 children, `truncated` says when more exist); same visible-window and `ld` rules.
 
 Responses are gzip-compressed when the client allows it and cached by (query, db file stamp).
 Not done: a "hide idle" axis.

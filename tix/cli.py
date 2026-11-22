@@ -112,7 +112,7 @@ def cmd_states(a):
 def cmd_serve(a):
     from . import serve
 
-    serve.main(a.db, a.host, a.port)
+    serve.main(a.db, a.host, a.port, a.allow_host)
 
 
 GROUPS = report.GROUPS
@@ -693,6 +693,13 @@ def main(argv=None):
     s = sub.add_parser("serve", help="local web viewer: zoomable Gantt over the states table")
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8765)
+    s.add_argument(
+        "--allow-host",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="also answer to this Host name (repeatable); others get 403",
+    )
     s.set_defaults(f=cmd_serve)
 
     s = sub.add_parser("remap", help="recompute session -> vault project mapping")

@@ -7,8 +7,8 @@ and bound. Bad input answers 400 with a fixed message; anything unexpected answe
 
   GET /api/meta                         data extent, project names, services
   GET /api/bins?t0&t1&n[&long&project&service&q]
-  GET /api/rows?t0&t1&width[&long&project&service&q&max_rows]
-  GET /api/children?roots=SID,SID&t0&t1&width[&long]
+  GET /api/rows?t0&t1&width[&v0&v1&day&long&project&service&q&max_rows]
+  GET /api/children?roots=SID,SID&t0&t1&width[&v0&v1&day&long]
 """
 
 from __future__ import annotations
@@ -22,12 +22,14 @@ import sqlite3
 import sys
 import threading
 import traceback
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import db, query
+from . import db, gantt, query
 from .query import BadRequest
 
 WEB = Path(__file__).parent / "web"
@@ -40,6 +42,7 @@ T_MIN, T_MAX = 946684800.0, 4102444800.0  # 2000-01-01 .. 2100-01-01
 MAX_SPAN = 20 * 365 * 86400.0
 SERVICE_RE = re.compile(r"^[a-z0-9\-]{1,30}(,[a-z0-9\-]{1,30}){0,9}$")
 SID_RE = re.compile(r"^[A-Za-z0-9:_.\-]{1,200}$")
+DAY_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 CACHE_MAX = 64
 
 
@@ -104,6 +107,30 @@ def parse_filter(qs) -> dict:
     return out
 
 
+def parse_view(qs, t0, t1) -> dict:
+    """Optional visible window (v0, v1) inside the drawn range, and a selected day."""
+    out: dict = {}
+    if _one(qs, "v0") is not None or _one(qs, "v1") is not None:
+        v0 = _num(qs, "v0", T_MIN, T_MAX)
+        v1 = _num(qs, "v1", T_MIN, T_MAX)
+        if v1 <= v0 or v0 < t0 - 1 or v1 > t1 + 1:
+            raise BadRequest("v0..v1 must lie inside t0..t1")
+        out["v0"], out["v1"] = v0, v1
+    d = _one(qs, "day")
+    if d is not None:
+        m = DAY_RE.match(d)
+        if not m:
+            raise BadRequest("bad day")
+        try:
+            z = ZoneInfo(gantt.TZ)
+            d0 = datetime(int(m[1]), int(m[2]), int(m[3]), tzinfo=z)
+            d1 = datetime.combine(d0.date() + timedelta(days=1), time(), z)
+        except ValueError:
+            raise BadRequest("bad day") from None
+        out["day"] = (d0.timestamp(), d1.timestamp())
+    return out
+
+
 def handle_api(con: sqlite3.Connection, path: str, qs: dict) -> dict:
     if path == "/api/meta":
         return query.meta(con)
@@ -116,14 +143,16 @@ def handle_api(con: sqlite3.Connection, path: str, qs: dict) -> dict:
         t0, t1 = parse_window(qs)
         width = _num(qs, "width", 200, 4000, integer=True)
         max_rows = _num(qs, "max_rows", 10, 400, 120, integer=True)
-        return query.rows(con, t0, t1, width, long_wait, max_rows=max_rows, **parse_filter(qs))
+        return query.rows(
+            con, t0, t1, width, long_wait, max_rows=max_rows, **parse_filter(qs), **parse_view(qs, t0, t1)
+        )
     if path == "/api/children":
         t0, t1 = parse_window(qs)
         width = _num(qs, "width", 200, 4000, integer=True)
         roots = (_one(qs, "roots", required=True) or "").split(",")
         if len(roots) > 50 or not all(SID_RE.match(r) for r in roots):
             raise BadRequest("bad roots")
-        return query.children(con, roots, t0, t1, width, long_wait)
+        return query.children(con, roots, t0, t1, width, long_wait, **parse_view(qs, t0, t1))
     raise BadRequest("unknown endpoint")
 
 
@@ -167,7 +196,26 @@ class App:
         return body
 
 
-def make_handler(app: App):
+def host_name(value: str) -> str:
+    """The host part of a Host header value, lower-cased, without the port."""
+    v = value.strip().lower()
+    if v.startswith("["):
+        return v[: v.find("]") + 1] if "]" in v else ""
+    return v.split(":", 1)[0]
+
+
+def allowed_hosts(bind: str, extra=()) -> frozenset:
+    """Host names the viewer answers to: loopback names, the --host address, --allow-host names.
+    A browser attack that points a hostile name at this server (DNS rebinding) sends that name
+    in Host, so anything else is refused."""
+    names = {"localhost", "127.0.0.1", "[::1]", host_name(bind) if not bind.startswith("::") else f"[{bind}]"}
+    names |= {host_name(x) for x in extra}
+    return frozenset(n for n in names if n)
+
+
+def make_handler(app: App, allowed: frozenset | None = None):
+    allowed = allowed if allowed is not None else allowed_hosts("127.0.0.1")
+
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "tix"
@@ -196,11 +244,16 @@ def make_handler(app: App):
         def do_GET(self):
             u = urlsplit(self.path)
             try:
+                if host_name(self.headers.get("Host", "")) not in allowed:
+                    return self._json(403, {"error": "host not allowed"})
                 if u.path in STATIC:
                     name, ctype = STATIC[u.path]
                     return self._send(200, (WEB / name).read_bytes(), ctype)
                 if u.path.startswith("/api/"):
-                    qs = parse_qs(u.query, keep_blank_values=False, max_num_fields=40)
+                    try:
+                        qs = parse_qs(u.query, keep_blank_values=False, max_num_fields=40)
+                    except ValueError:
+                        raise BadRequest("too many parameters") from None
                     body = app.api(u.path, qs)
                     return self._send(200, body, "application/json")
                 return self._json(404, {"error": "not found"})
@@ -211,6 +264,8 @@ def make_handler(app: App):
                 return self._json(500, {"error": "internal error"})
 
         def do_POST(self):
+            if host_name(self.headers.get("Host", "")) not in allowed:
+                return self._json(403, {"error": "host not allowed"})
             self._json(405, {"error": "method not allowed"})
 
         do_PUT = do_DELETE = do_PATCH = do_POST
@@ -218,7 +273,7 @@ def make_handler(app: App):
     return H
 
 
-def main(db_path, host="127.0.0.1", port=8765):
+def main(db_path, host="127.0.0.1", port=8765, allow_hosts=()):
     con = db.connect(db_path, readonly=True)
     if not query.have_states(con):
         print("warning: no states table in this store; run `tix states --rebuild`", file=sys.stderr)
@@ -227,7 +282,7 @@ def main(db_path, host="127.0.0.1", port=8765):
         if n == 0:
             print("warning: states is empty; run `tix states --rebuild`", file=sys.stderr)
     con.close()
-    srv = ThreadingHTTPServer((host, port), make_handler(App(str(db_path))))
+    srv = ThreadingHTTPServer((host, port), make_handler(App(str(db_path)), allowed_hosts(host, allow_hosts)))
     srv.daemon_threads = True
     print(f"tix serve: http://{host}:{srv.server_address[1]}/", file=sys.stderr, flush=True)
     try:

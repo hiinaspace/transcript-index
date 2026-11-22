@@ -68,14 +68,20 @@ def _index_for(con: sqlite3.Connection, lo: float, hi: float) -> str:
 # ---------------------------------------------------------------- threads and filters
 
 
-def window_threads(con: sqlite3.Connection, lo: float, hi: float) -> dict[str, dict]:
+def window_threads(
+    con: sqlite3.Connection, lo: float, hi: float, require_states: bool = True
+) -> dict[str, dict]:
     """Threads (sessions with states) that live in [lo, hi], with root and project resolved
     as `tix util` does: a thread's root is found by walking parents that are themselves in
     the window; an unmapped thread takes its parent's project."""
+    extra = (
+        " AND EXISTS (SELECT 1 FROM states x WHERE x.sid = s.sid)"
+        if require_states
+        else ""
+    )
     rows = con.execute(
         "SELECT sid, parent_sid, kind, service, project, title, unixepoch(started), unixepoch(ended)"
-        " FROM sessions s WHERE unixepoch(started) <= ? AND unixepoch(ended) >= ?"
-        " AND EXISTS (SELECT 1 FROM states x WHERE x.sid = s.sid)",
+        " FROM sessions s WHERE unixepoch(started) <= ? AND unixepoch(ended) >= ?" + extra,
         (hi + 1, lo - 1),
     ).fetchall()
     tm = {
@@ -117,7 +123,10 @@ def window_threads(con: sqlite3.Connection, lo: float, hi: float) -> dict[str, d
     return tm
 
 
-def fts_sessions(con: sqlite3.Connection, q: str, lo: float, hi: float, cap: int = 50000) -> set:
+FTS_MAX_SESSIONS = 100000
+
+
+def fts_sessions(con: sqlite3.Connection, q: str, lo: float, hi: float) -> set:
     """Sessions in the window with a message containing every word of q (same FTS table and
     tokenizing as `tix search`), plus sessions whose title contains the phrase."""
     from .cli import _match, _tokens
@@ -127,12 +136,14 @@ def fts_sessions(con: sqlite3.Connection, q: str, lo: float, hi: float, cap: int
     out = {
         r[0]
         for r in con.execute(
-            "SELECT m.sid FROM fts JOIN messages m ON m.id = fts.rowid"
+            "SELECT DISTINCT m.sid FROM fts JOIN messages m ON m.id = fts.rowid"
             " JOIN sessions s ON s.sid = m.sid"
             " WHERE fts MATCH ? AND unixepoch(s.started) <= ? AND unixepoch(s.ended) >= ? LIMIT ?",
-            (_match(q, "all-words"), hi + 1, lo - 1, cap),
+            (_match(q, "all-words"), hi + 1, lo - 1, FTS_MAX_SESSIONS + 1),
         )
     }
+    if len(out) > FTS_MAX_SESSIONS:
+        raise BadRequest("q matches too many sessions: add words or narrow the window")
     esc = " ".join(q.lower().split()).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     out |= {
         r[0]
@@ -229,13 +240,15 @@ def bin_tokens(con, t0, t1, n, sids=None) -> dict[str, list[int]]:
 
 
 def bins(con, t0, t1, n, long_wait, project=None, service=None, q=None) -> dict:
-    sids = None
+    sids = tsids = None
     if project is not None or service or q:
         tm = window_threads(con, t0, t1)
         sids = apply_filter(con, tm, t0, t1, project, service, q)
+        # billed usage can exist without spans (imported archives): resolve its own session set
+        tm2 = window_threads(con, t0, t1, require_states=False)
+        tsids = apply_filter(con, tm2, t0, t1, project, service, q)
     series = bin_states(con, t0, t1, n, long_wait, sids)
-    tokens = bin_tokens(con, t0, t1, n, sids)
-    r3 = lambda a: [round(v, 3) for v in a]  # noqa: E731
+    tokens = bin_tokens(con, t0, t1, n, tsids)
     return {
         "t0": t0,
         "t1": t1,
@@ -243,7 +256,7 @@ def bins(con, t0, t1, n, long_wait, project=None, service=None, q=None) -> dict:
         "w": (t1 - t0) / n,
         "long_s": long_wait,
         "threads": None if sids is None else len(sids),
-        "series": {k: r3(v) for k, v in series.items() if any(v)},
+        "series": {k: v for k, v in series.items() if any(v)},
         "tokens": {k: v for k, v in tokens.items() if any(v)},
     }
 
@@ -355,6 +368,20 @@ def _active(segs):
     return [(a, b) for a, b, st, _n in segs if st in ACTIVE and b > a]
 
 
+MAX_PROJECTS = 100  # project groups returned, by wall hours; the rest are counted in `more_projects`
+
+
+def _latest_active(ivs, ds, de):
+    """Latest end, clipped to the day [ds, de], of any active interval touching the day."""
+    best = None
+    for a, b in ivs:
+        if a < de and b > ds:
+            x = min(b, de)
+            if best is None or x > best:
+                best = x
+    return best
+
+
 def rows(
     con,
     t0,
@@ -366,133 +393,177 @@ def rows(
     q=None,
     max_rows=120,
     per_project=30,
+    v0=None,
+    v1=None,
+    day=None,
 ) -> dict:
+    """Project groups and root-session rows.
+
+    [t0, t1] is the drawn range (it may be padded for smooth panning); [v0, v1] (default the
+    same) is the visible window: which sessions get rows, hours, thread counts and the row
+    budget are all for the visible window. `day=(ds, de)` adds `ld`, the latest active end
+    within that day over the whole session tree, to rows and projects (for sorting)."""
+    v0 = t0 if v0 is None else v0
+    v1 = t1 if v1 is None else v1
     tm = window_threads(con, t0, t1)
     keep = apply_filter(con, tm, t0, t1, project, service, q)
     by = load_window_states(con, t0, t1, long_wait, keep)
+    vis = {
+        sid
+        for sid, segs in by.items()
+        if sid in tm and any(b > v0 and a < v1 for a, b, _st, _n in segs)
+    }
     groups: dict[str, list[str]] = defaultdict(list)
-    for sid in by:
-        if sid in tm:
-            groups[tm[sid]["root"]].append(sid)
+    for sid in vis:
+        groups[tm[sid]["root"]].append(sid)
 
-    act = {sid: _active(segs) for sid, segs in by.items() if sid in tm}
+    def clip(ivs):
+        return [(max(a, v0), min(b, v1)) for a, b in ivs if b > v0 and a < v1]
+
+    act_full = {sid: _active(by[sid]) for sid in vis}
+    act = {sid: clip(act_full[sid]) for sid in vis}
     projects: dict[str, dict] = {}
     for root, sids in groups.items():
+        sids.sort()
         main = tm[root]
         name = main["proj"] or NO_PROJECT
-        # a subagent without a project follows its root (as gantt.project_of)
         subs = [s for s in sids if s != root]
         p = projects.setdefault(name, {"roots": [], "ivs": [], "agent": 0.0, "st": defaultdict(float)})
         for s in sids:
-            p["ivs"] += act.get(s, [])
+            p["ivs"] += act[s]
             for a, b, st, _n in by[s]:
-                if st in ACTIVE or st in ("wait_s", "park"):
-                    p["st"][st] += b - a
-        own = sum(b - a for a, b in act.get(root, []))
-        r_ivs = [iv for s in sids for iv in act.get(s, [])]
+                if (st in ACTIVE or st in ("wait_s", "park")) and b > v0 and a < v1:
+                    p["st"][st] += min(b, v1) - max(a, v0)
+        r_ivs = [iv for s in sids for iv in act[s]]
         p["agent"] += sum(b - a for a, b in r_ivs)
-        p["roots"].append(
-            {
-                "root": root,
-                "subs": subs,
-                "own": own,
-                "wall": union_seconds(r_ivs),
-                "agent": sum(b - a for a, b in r_ivs),
-                "first": min((by[s][0][0] for s in sids if by.get(s)), default=t0),
-            }
-        )
+        rt = {
+            "root": root,
+            "subs": subs,
+            "sids": sids,
+            "own": sum(b - a for a, b in act.get(root, [])),
+            "wall": union_seconds(r_ivs),
+            "agent": sum(b - a for a, b in r_ivs),
+            "first": min((by[s][0][0] for s in sids), default=t0),
+        }
+        if day:
+            rt["ld"] = _latest_active([iv for s in sids for iv in act_full[s]], day[0], day[1])
+        p["roots"].append(rt)
 
     order = sorted(projects, key=lambda n: (n == NO_PROJECT, -union_seconds(projects[n]["ivs"]), n))
-    # choose which roots get their own row
-    budget = max_rows
+    more_projects = max(0, len(order) - MAX_PROJECTS)
+    order = order[:MAX_PROJECTS]
     for name in order:
         p = projects[name]
-        big = [r for r in p["roots"] if r["own"] >= BRIEF_MIN_ACTIVE_S or r["subs"]]
-        big.sort(key=lambda r: (-r["wall"], r["first"]))
-        take = big[: max(0, min(per_project, budget))]
-        budget -= len(take)
-        keep_ids = {id(r) for r in take}
-        p["show"] = sorted(take, key=lambda r: r["first"])
-        p["agg"] = [r for r in p["roots"] if id(r) not in keep_ids]
-        big_ids = {id(r) for r in big}
-        p["n_brief"] = sum(1 for r in p["agg"] if id(r) not in big_ids)
-        p["n_more"] = len(p["agg"]) - p["n_brief"]
+        p["big"] = sorted(
+            (r for r in p["roots"] if r["own"] >= BRIEF_MIN_ACTIVE_S or r["subs"]),
+            key=lambda r: (-r["wall"], r["first"]),
+        )
 
-    ncols = max(20, width // 2)
-    n_raw = sum(len(by[r["root"]]) for p in projects.values() for r in p["show"] if r["root"] in by)
-    raw = n_raw <= RAW_MAX_RECTS and (t1 - t0) / width <= RAW_MAX_S_PER_PX
-    while True:
+    def select(cap: int) -> None:
+        budget = cap
+        for name in order:
+            p = projects[name]
+            take = p["big"][: max(0, min(per_project, budget))]
+            budget -= len(take)
+            ids = {id(r) for r in take}
+            big_ids = {id(r) for r in p["big"]}
+            p["show"] = sorted(take, key=lambda r: r["first"])
+            p["agg"] = [r for r in p["roots"] if id(r) not in ids]
+            p["n_brief"] = sum(1 for r in p["agg"] if id(r) not in big_ids)
+            p["n_more"] = len(p["agg"]) - p["n_brief"]
+
+    def build(ncols: int, raw: bool):
         cs = (t1 - t0) / ncols
         out_projects, total = [], 0
         for name in order:
             p = projects[name]
             rws = []
             for r in p["show"]:
-                segs = by.get(r["root"], [])
-                rects = _own_rects(segs, t0, cs, ncols, raw)
-                strip = _sub_strip([by[s] for s in r["subs"] if s in by], t0, cs, ncols)
+                rects = _own_rects(by.get(r["root"], []), t0, cs, ncols, raw)
+                strip = _sub_strip([by[s] for s in r["subs"]], t0, cs, ncols)
                 total += len(rects) + len(strip)
                 t = tm[r["root"]]
-                rws.append(
-                    {
-                        "sid": r["root"],
-                        "title": t["title"] or "(untitled)",
-                        "svc": t["service"],
-                        "kind": t["kind"],
-                        "wall": round(r["wall"]),
-                        "agent": round(r["agent"]),
-                        "nsub": len(r["subs"]),
-                        "iv": rects,
-                        "sub": strip,
-                    }
-                )
+                row = {
+                    "sid": r["root"],
+                    "title": t["title"] or "(untitled)",
+                    "svc": t["service"],
+                    "kind": t["kind"],
+                    "wall": round(r["wall"]),
+                    "agent": round(r["agent"]),
+                    "nsub": len(r["subs"]),
+                    "cs": None if raw else cs,
+                    "iv": rects,
+                    "sub": strip,
+                }
+                if day:
+                    row["ld"] = r["ld"]
+                rws.append(row)
             if p["agg"]:
-                segs = [
-                    (a, b, st)
-                    for r in p["agg"]
-                    for s in [r["root"], *r["subs"]]
-                    for a, b, st, _n in by.get(s, [])
-                ]
+                segs = [(a, b, st) for r in p["agg"] for s in r["sids"] for a, b, st, _n in by[s]]
                 runs = [
                     [round(a - t0, 1), round(b - t0, 1), VI[st]]
                     for a, b, st in col_runs(segs, t0, cs, ncols)
                 ]
                 total += len(runs)
-                ivs = [iv for r in p["agg"] for s in [r["root"], *r["subs"]] for iv in act.get(s, [])]
-                rws.append(
-                    {
-                        "agg": {"brief": p["n_brief"], "more": p["n_more"]},
-                        "wall": round(union_seconds(ivs)),
-                        "agent": round(sum(b - a for a, b in ivs)),
-                        "nsub": 0,
-                        "iv": runs,
-                        "sub": [],
-                    }
-                )
-            out_projects.append(
-                {
-                    "name": name,
-                    "wall": round(union_seconds(p["ivs"])),
-                    "agent": round(p["agent"]),
-                    "roots": len(p["roots"]),
-                    "n_sub": sum(len(r["subs"]) for r in p["roots"]),
-                    "st": {k: round(v) for k, v in p["st"].items()},
-                    "rows": rws,
+                ivs = [iv for r in p["agg"] for s in r["sids"] for iv in act[s]]
+                row = {
+                    "agg": {"brief": p["n_brief"], "more": p["n_more"]},
+                    "wall": round(union_seconds(ivs)),
+                    "agent": round(sum(b - a for a, b in ivs)),
+                    "nsub": 0,
+                    "cs": cs,
+                    "iv": runs,
+                    "sub": [],
                 }
-            )
-        if total <= RECT_BUDGET or ncols <= 40:
+                if day:
+                    row["ld"] = max((r["ld"] for r in p["agg"] if r["ld"] is not None), default=None)
+                rws.append(row)
+            po = {
+                "name": name,
+                "wall": round(union_seconds(p["ivs"])),
+                "agent": round(p["agent"]),
+                "roots": len(p["roots"]),
+                "n_sub": sum(len(r["subs"]) for r in p["roots"]),
+                "st": {k: round(v) for k, v in p["st"].items()},
+                "rows": rws,
+            }
+            if day:
+                po["ld"] = max((r["ld"] for r in p["roots"] if r["ld"] is not None), default=None)
+            out_projects.append(po)
+        return out_projects, total, cs
+
+    cap, ncols = max_rows, max(20, width // 2)
+    select(cap)
+    n_raw = sum(len(by.get(r["root"], [])) for p in projects.values() if "show" in p for r in p["show"])
+    raw = n_raw <= RAW_MAX_RECTS and (t1 - t0) / width <= RAW_MAX_S_PER_PX
+    while True:
+        out_projects, total, cs = build(ncols, raw)
+        if total <= RECT_BUDGET:
             break
-        ncols //= 2
         raw = False
+        # coarsen the columns first, then show fewer rows, then coarsen further; with at most
+        # MAX_PROJECTS aggregate rows of <= 10 columns the ceiling always holds
+        if ncols > 40:
+            ncols //= 2
+        elif cap > 0:
+            cap //= 2
+            select(cap)
+        elif ncols > 10:
+            ncols //= 2
+        else:
+            break
     return {
         "t0": t0,
         "t1": t1,
+        "v0": v0,
+        "v1": v1,
         "long_s": long_wait,
         "states": VOCAB,
         "mode": "raw" if raw else "cols",
         "cs": None if raw else cs,
         "rects": total,
-        "threads": sum(len(v) for v in groups.values()),
+        "threads": len(vis),
+        "more_projects": more_projects,
         "projects": out_projects,
     }
 
@@ -500,8 +571,14 @@ def rows(
 _SID = re.compile(r"^[A-Za-z0-9:_.\-]{1,200}$")
 
 
-def children(con, roots: list[str], t0, t1, width, long_wait) -> dict:
-    """Subagent threads under each given root session, as rows."""
+MAX_CHILDREN = 400
+
+
+def children(con, roots: list[str], t0, t1, width, long_wait, v0=None, v1=None, day=None) -> dict:
+    """Subagent threads under each given root session, as rows. Only threads with a state in
+    the visible window [v0, v1] (default [t0, t1]) get a row."""
+    v0 = t0 if v0 is None else v0
+    v1 = t1 if v1 is None else v1
     for r in roots:
         if not _SID.match(r):
             raise BadRequest("bad root id")
@@ -521,9 +598,10 @@ def children(con, roots: list[str], t0, t1, width, long_wait) -> dict:
         desc[r] = out
     all_sids = {s for v in desc.values() for s in v}
     by = load_window_states(con, t0, t1, long_wait, all_sids) if all_sids else {}
-    meta = {}
+    by = {s: v for s, v in by.items() if any(b > v0 and a < v1 for a, b, _st, _n in v)}
+    meta_rows = {}
     if by:
-        meta = {
+        meta_rows = {
             r[0]: r
             for r in con.execute(
                 "SELECT sid, title, unixepoch(started) FROM sessions"
@@ -531,27 +609,54 @@ def children(con, roots: list[str], t0, t1, width, long_wait) -> dict:
                 (json.dumps(sorted(by)),),
             )
         }
-    n_raw = sum(len(v) for v in by.values())
+    order = {}
+    for r, sids in desc.items():
+        order[r] = sorted((s for s in sids if s in by), key=lambda s: by[s][0][0])
+    total_kids = sum(len(v) for v in order.values())
+    truncated = total_kids > MAX_CHILDREN
+    if truncated:
+        left = MAX_CHILDREN
+        for r in order:
+            order[r] = order[r][:left]
+            left -= len(order[r])
+    n_raw = sum(len(by[s]) for v in order.values() for s in v)
     raw = n_raw <= RAW_MAX_RECTS and (t1 - t0) / width <= RAW_MAX_S_PER_PX
     ncols = max(20, width // 2)
-    cs = (t1 - t0) / ncols
-    out = {}
-    for r, sids in desc.items():
-        rws = []
-        for s in sorted((s for s in sids if s in by), key=lambda s: by[s][0][0]):
-            m = meta.get(s)
-            ivs = _active(by[s])
-            rws.append(
-                {
+    while True:
+        cs = (t1 - t0) / ncols
+        out, total = {}, 0
+        for r, sids in order.items():
+            rws = []
+            for s in sids:
+                m = meta_rows.get(s)
+                rects = _own_rects(by[s], t0, cs, ncols, raw)
+                total += len(rects)
+                row = {
                     "sid": s,
                     "title": (m[1] if m else None) or "(untitled)",
                     "t0": m[2] if m else by[s][0][0],
-                    "wall": round(union_seconds(ivs)),
-                    "iv": _own_rects(by[s], t0, cs, ncols, raw),
+                    "wall": round(
+                        union_seconds([(max(a, v0), min(b, v1)) for a, b in _active(by[s]) if b > v0 and a < v1])
+                    ),
+                    "cs": None if raw else cs,
+                    "iv": rects,
                 }
-            )
-        out[r] = rws
-    return {"t0": t0, "t1": t1, "states": VOCAB, "mode": "raw" if raw else "cols", "children": out}
+                if day:
+                    row["ld"] = _latest_active(_active(by[s]), day[0], day[1])
+                rws.append(row)
+            out[r] = rws
+        if total <= RECT_BUDGET or ncols <= 10:
+            break
+        raw = False
+        ncols //= 2
+    return {
+        "t0": t0,
+        "t1": t1,
+        "states": VOCAB,
+        "mode": "raw" if raw else "cols",
+        "truncated": truncated,
+        "children": out,
+    }
 
 
 def meta(con) -> dict:

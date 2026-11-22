@@ -123,18 +123,18 @@ def _partition(spans, lo, hi, long_wait, keep_len):
             sp = items[i][2]
             if sp.kind == "inference":
                 if add:
-                    infs[i] = (items[i][0], sp.name or "?")
+                    infs[i] = (sp.t0, sp.name or "?")
                 else:
                     infs.pop(i, None)
             elif sp.kind == "harness":
                 if add:
-                    harness[i] = (items[i][0], sp.detail.get("trig") or "?")
+                    harness[i] = (sp.t0, sp.detail.get("trig") or "?")
                 else:
                     harness.pop(i, None)
             elif sp.kind == "tool":
                 if add:
                     sub = sp.name in AGENT_TOOLS and not sp.detail.get("bg")
-                    tools[i] = (items[i][0], sp.name or "?", sub)
+                    tools[i] = (sp.t0, sp.name or "?", sub)
                 else:
                     tools.pop(i, None)
             elif sp.kind == "background":
@@ -142,7 +142,7 @@ def _partition(spans, lo, hi, long_wait, keep_len):
             elif sp.kind == "wait":
                 if add:
                     ln = sp.full_len if sp.full_len is not None else sp.t1 - sp.t0
-                    waits[i] = (items[i][0], sp.name or "", ln)
+                    waits[i] = (sp.t0, sp.name or "", ln)
                 else:
                     waits.pop(i, None)
             k += 1
