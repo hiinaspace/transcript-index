@@ -261,9 +261,10 @@ def bins(con, t0, t1, n, long_wait, project=None, service=None, q=None, with_tok
     if project is not None or service or q:
         tm = window_threads(con, t0, t1)
         sids = apply_filter(con, tm, t0, t1, project, service, q)
-        # billed usage can exist without spans (imported archives): resolve its own session set
-        tm2 = window_threads(con, t0, t1, require_states=False)
-        tsids = apply_filter(con, tm2, t0, t1, project, service, q)
+        if with_tokens:
+            # billed usage can exist without spans (imported archives): resolve its own session set
+            tm2 = window_threads(con, t0, t1, require_states=False)
+            tsids = apply_filter(con, tm2, t0, t1, project, service, q)
     series = bin_states(con, t0, t1, n, long_wait, sids)
     tokens = bin_tokens(con, t0, t1, n, tsids) if with_tokens else {}
     return {
@@ -396,6 +397,25 @@ def sel_metrics(ivs, sel) -> tuple[int, int]:
     return round(union_seconds(c)), round(sum(b - a for a, b in c))
 
 
+def sel_window(t0, t1, sel):
+    """The window thread roots are resolved in: the drawn range, widened to the selection so
+    session trees resolve the same however the view is panned."""
+    return (min(t0, sel[0]), max(t1, sel[1])) if sel else (t0, t1)
+
+
+def sel_active(con, tm, keep, sel, long_wait, sids=None) -> dict[str, list]:
+    """{sid: active intervals} inside the selection, for every thread in `tm` (and `keep`, and
+    `sids` when given), whatever the drawn or visible window is."""
+    if sids is not None:
+        want = {s for s in sids if s in tm}
+    else:
+        want = set(tm) if keep is None else {s for s in keep if s in tm}
+    if not want:
+        return {}
+    by = load_window_states(con, sel[0], sel[1], long_wait, want)
+    return {s: _active(v) for s, v in by.items() if s in want}
+
+
 def rows(
     con,
     t0,
@@ -427,9 +447,14 @@ def rows(
     level = level_for((t1 - t0) / width, lod)
     if level == "coarse":
         return rows_coarse(con, t0, t1, width, long_wait, project, service, q, v0, v1, sel, rooms)
-    tm = window_threads(con, t0, t1)
-    keep = apply_filter(con, tm, t0, t1, project, service, q)
+    wlo, whi = sel_window(t0, t1, sel)
+    tm = window_threads(con, wlo, whi)
+    keep = apply_filter(con, tm, wlo, whi, project, service, q)
     by = load_window_states(con, t0, t1, long_wait, keep)
+    sel_by_root: dict[str, list] = defaultdict(list)
+    if sel:
+        for sid, ivs in sel_active(con, tm, keep, sel, long_wait).items():
+            sel_by_root[tm[sid]["root"]] += ivs
     vis = {
         sid
         for sid, segs in by.items()
@@ -442,8 +467,7 @@ def rows(
     def clip(ivs):
         return [(max(a, v0), min(b, v1)) for a, b in ivs if b > v0 and a < v1]
 
-    act_full = {sid: _active(by[sid]) for sid in vis}
-    act = {sid: clip(act_full[sid]) for sid in vis}
+    act = {sid: clip(_active(by[sid])) for sid in vis}
     projects: dict[str, dict] = {}
     for root, sids in groups.items():
         sids.sort()
@@ -470,10 +494,14 @@ def rows(
             "first": min((by[s][0][0] for s in sids), default=t0),
         }
         if sel:
-            rt["sw"], rt["sa"] = sel_metrics([iv for s in sids for iv in act_full[s]], sel)
-            p["sel_ivs"] += [iv for s in sids for iv in act_full[s]]
+            rt["sw"], rt["sa"] = sel_metrics(sel_by_root.get(root, []), sel)
         p["roots"].append(rt)
 
+    if sel:  # every session tree of a shown project counts, rows or not
+        for root, ivs in sel_by_root.items():
+            p = projects.get(tm[root]["proj"] or NO_PROJECT)
+            if p is not None:
+                p["sel_ivs"] += ivs
     order = sorted(projects, key=lambda n: (n == NO_PROJECT, -union_seconds(projects[n]["ivs"]), n))
     more_projects = max(0, len(order) - MAX_PROJECTS)
     order = order[:MAX_PROJECTS]
@@ -542,7 +570,7 @@ def rows(
                 }
                 if sel:
                     row["sw"], row["sa"] = sel_metrics(
-                        [iv for r in p["agg"] for s in r["sids"] for iv in act_full[s]], sel
+                        [iv for r in p["agg"] for iv in sel_by_root.get(r["root"], [])], sel
                     )
                 rws.append(row)
             po = {
@@ -630,18 +658,20 @@ def assign_rooms(names: list[str], rooms: list[dict] | None) -> list[tuple[dict,
     "(no project)" room. Without rooms everything is one "(all)" room."""
     have = set(names)
     if not rooms:
-        return [({"slug": "all", "title": ALL_ROOM}, [n for n in names])]
+        return [({"slug": "all", "id": "g:all", "title": ALL_ROOM}, list(names))]
     out, used = [], set()
     for r in rooms:
-        mine = [n for n in r["projects"] if n in have and n not in used and n != NO_PROJECT]
+        mine = [
+            n for n in dict.fromkeys(r["projects"]) if n in have and n not in used and n != NO_PROJECT
+        ]
         used.update(mine)
         if mine:
             out.append((r, mine))
     rest = [n for n in names if n not in used and n != NO_PROJECT]
     if rest:
-        out.append(({"slug": "other", "title": OTHER_ROOM}, rest))
+        out.append(({"slug": "other", "id": "g:other", "title": OTHER_ROOM}, rest))
     if NO_PROJECT in have:
-        out.append(({"slug": "no-project", "title": NO_PROJECT}, [NO_PROJECT]))
+        out.append(({"slug": "no-project", "id": "g:no-project", "title": NO_PROJECT}, [NO_PROJECT]))
     return out
 
 
@@ -650,8 +680,9 @@ def rows_coarse(con, t0, t1, width, long_wait, project, service, q, v0, v1, sel,
     a row's bar is per column the dominant active state and the mean number of active threads
     (as 4 intensity levels). Hours, thread counts and which projects appear are for the visible
     window [v0, v1]; the bars cover the drawn range [t0, t1]."""
-    tm = window_threads(con, t0, t1)
-    keep = apply_filter(con, tm, t0, t1, project, service, q)
+    wlo, whi = sel_window(t0, t1, sel)
+    tm = window_threads(con, wlo, whi)
+    keep = apply_filter(con, tm, wlo, whi, project, service, q)
     idx = _index_for(con, t0, t1)
     ncols = max(20, min(1000, width // COARSE_COL_PX))
     cs = (t1 - t0) / ncols
@@ -671,7 +702,7 @@ def rows_coarse(con, t0, t1, width, long_wait, project, service, q, v0, v1, sel,
             continue
         p = P.get(name)
         if p is None:
-            p = P[name] = {"cols": {}, "ivs": [], "sel": [], "agent": 0.0, "st": [0.0, 0.0, 0.0], "roots": set(), "subs": set()}
+            p = P[name] = {"cols": {}, "ivs": [], "agent": 0.0, "st": [0.0, 0.0, 0.0], "roots": set(), "subs": set()}
         a, b = max(a, t0), min(b, t1)
         k = kidx[st]
         cols = p["cols"]
@@ -688,15 +719,23 @@ def rows_coarse(con, t0, t1, width, long_wait, project, service, q, v0, v1, sel,
             p["ivs"].append((va, vb))
             p["agent"] += vb - va
             p["st"][k] += vb - va
-            root = tm[sid]["root"]
-            (p["roots"] if root == sid else p["subs"]).add(sid)
+            # the session tree counts through its root even when only a subagent is active
+            p["roots"].add(tm[sid]["root"])
+            if tm[sid]["root"] != sid:
+                p["subs"].add(sid)
             seen_v[name].add(sid)
-        if sel and b > sel[0] and a < sel[1]:
-            p["sel"].append((a, b))
     vis = {n: p for n, p in P.items() if p["ivs"]}
+    for n, p in vis.items():
+        p["sel"] = []
+    if sel:  # selection activity of every thread, independent of the drawn and visible windows
+        for sid, ivs in sel_active(con, tm, keep, sel, long_wait).items():
+            p = vis.get(sid_proj[sid])
+            if p is not None:
+                p["sel"] += ivs
     wall = {n: union_seconds(p["ivs"]) for n, p in vis.items()}
     order = sorted(vis, key=lambda n: (n == NO_PROJECT, -wall[n], n))
     more = max(0, len(order) - COARSE_MAX_PROJECTS)
+    n_threads = sum(len(seen_v[n]) for n in order)  # all projects with activity, before the cap
     order = order[:COARSE_MAX_PROJECTS]
     # coarsen the columns (pairs merge) until the run budget holds
     runs = {n: _runs(vis[n]["cols"], cs) for n in order}
@@ -732,6 +771,7 @@ def rows_coarse(con, t0, t1, width, long_wait, project, service, q, v0, v1, sel,
         ivs = [iv for n in names for iv in vis[n]["ivs"]]
         ro = {
             "slug": room["slug"],
+            "id": room.get("id") or "v:" + room["slug"],  # generated rooms can't collide with vault slugs
             "title": room["title"],
             "wall": round(union_seconds(ivs)),
             "wall_sum": sum(x["wall"] for x in prj),
@@ -752,7 +792,7 @@ def rows_coarse(con, t0, t1, width, long_wait, project, service, q, v0, v1, sel,
         "mode": "cols",
         "cs": ocs,
         "rects": total,
-        "threads": sum(len(seen_v[n]) for n in order),
+        "threads": n_threads,
         "more_projects": more,
         "rooms": out_rooms,
     }
@@ -810,6 +850,14 @@ def children(con, roots: list[str], t0, t1, width, long_wait, v0=None, v1=None, 
         for r in order:
             order[r] = order[r][:left]
             left -= len(order[r])
+    sel_ivs: dict[str, list] = {}
+    if sel:
+        shown = {s for v in order.values() for s in v}
+        if shown:
+            sel_ivs = {
+                s: v
+                for s, v in sel_active(con, {s: 1 for s in shown}, None, sel, long_wait).items()
+            }
     n_raw = sum(len(by[s]) for v in order.values() for s in v)
     raw = level_for((t1 - t0) / width, lod) == "fine" and n_raw <= RAW_MAX_RECTS
     ncols = max(20, width // 2)
@@ -833,7 +881,7 @@ def children(con, roots: list[str], t0, t1, width, long_wait, v0=None, v1=None, 
                     "iv": rects,
                 }
                 if sel:
-                    row["sw"], row["sa"] = sel_metrics(_active(by[s]), sel)
+                    row["sw"], row["sa"] = sel_metrics(sel_ivs.get(s, []), sel)
                 rws.append(row)
             out[r] = rws
         if total <= RECT_BUDGET or ncols <= 10:

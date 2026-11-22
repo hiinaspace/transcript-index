@@ -610,3 +610,110 @@ def test_meta_serves_rooms_and_thresholds(tmp_path):
 
 def test_no_vault_gives_no_rooms(server):
     assert json.loads(get(server, "/api/meta")[1])["rooms"] == []
+
+
+# ---- regressions from the outside review of the viewer
+
+
+def _sel_db():
+    con = mkdb(":memory:")
+    # A: root waits on a subagent that works inside the selection; ends long before the far window
+    add_session(con, "claude-code:A", T0, T0 + 10000, [("tool", T0, T0 + 10000, "Agent")], project="pa")
+    add_session(con, "claude-code:A1", T0 + 500, T0 + 5000, [("inference", T0 + 1000, T0 + 3000, "m")], parent="claude-code:A", project="pa")
+    # B: same project, active only far away, so the project is visible in the far window
+    far = T0 + 500000
+    add_session(con, "claude-code:B", far, far + 3000, [("inference", far + 100, far + 900, "m")], project="pa")
+    return con, far
+
+
+@pytest.mark.parametrize("lod", ["medium", "coarse"])
+def test_selection_metrics_independent_of_visible_window(lod):
+    con, far = _sel_db()
+    sel = (T0 + 500, T0 + 4000)  # the subagent works 2000 s of it
+    near = query.rows(con, T0, T0 + 20000, 1000, 1800, sel=sel, lod=lod)
+    away = query.rows(con, far - 5000, far + 5000, 1000, 1800, sel=sel, lod=lod)
+
+    def proj(r):
+        ps = r["projects"] if "projects" in r else [p for x in r["rooms"] for p in x["projects"]]
+        return next(p for p in ps if p["name"] == "pa")
+
+    assert (proj(near)["sw"], proj(near)["sa"]) == (2000, 2000)
+    assert (proj(away)["sw"], proj(away)["sa"]) == (2000, 2000)
+    if lod == "medium":
+        assert [(x["sw"], x["sa"]) for x in proj(away)["rows"]] == [(0, 0)]  # row B: nothing in the selection
+    # the row of the tree itself, with its subagent outside the padded/visible window
+    r = query.rows(con, T0 + 6000, T0 + 9000, 1000, 1800, sel=sel, lod="medium", v0=T0 + 6000, v1=T0 + 9000)
+    assert [p["name"] for p in r["projects"]] == ["pa"]
+    assert (r["projects"][0]["rows"][0]["sw"], r["projects"][0]["rows"][0]["sa"]) == (2000, 2000)
+
+
+def test_children_selection_metrics_independent_of_window():
+    con, _ = _sel_db()
+    sel = (T0 + 500, T0 + 4000)
+    a = query.children(con, ["claude-code:A"], T0, T0 + 20000, 1000, 1800, sel=sel)["children"]["claude-code:A"]
+    b = query.children(con, ["claude-code:A"], T0 + 2000, T0 + 4000, 1000, 1800, sel=sel)["children"]["claude-code:A"]
+    assert (a[0]["sw"], a[0]["sa"]) == (b[0]["sw"], b[0]["sa"]) == (2000, 2000)
+
+
+def test_coarse_counts_root_when_only_subagent_is_active():
+    con, _ = _sel_db()
+    r = query.rows(con, T0, T0 + 20000, 1000, 1800, lod="coarse")
+    p = next(p for x in r["rooms"] for p in x["projects"])
+    assert (p["roots"], p["n_sub"]) == (1, 1)
+    m = query.rows(con, T0, T0 + 20000, 1000, 1800, lod="medium")["projects"][0]
+    assert (m["roots"], m["n_sub"]) == (1, 1)
+
+
+def test_room_projects_deduplicated_in_order():
+    got = query.assign_rooms(["p0", "p1"], [{"slug": "r", "title": "R", "order": 1.0, "projects": ["p1", "p0", "p1", "p0"]}])
+    assert [(r["slug"], n) for r, n in got] == [("r", ["p1", "p0"])]
+    con = build_year_db(2, 5)
+    r = query.rows(con, T0, T0 + 60 * 86400, 1500, 1800, rooms=[{"slug": "r", "title": "R", "order": 1.0, "projects": ["p0", "p0"]}])
+    room = next(x for x in r["rooms"] if x["slug"] == "r")
+    assert [p["name"] for p in room["projects"]] == ["p0"]
+    assert room["agent"] == room["projects"][0]["agent"]
+
+
+def test_fallback_room_ids_do_not_collide_with_vault_rooms():
+    con = build_year_db(3, 5)
+    vault_rooms = [
+        {"slug": "other", "title": "Real other", "order": 1.0, "projects": ["p0"]},
+        {"slug": "no-project", "title": "Real none", "order": 2.0, "projects": ["p1"]},
+    ]
+    r = query.rows(con, T0, T0 + 60 * 86400, 1500, 1800, rooms=vault_rooms)
+    ids = [x["id"] for x in r["rooms"]]
+    assert len(ids) == len(set(ids)) == 4
+    assert {x["title"] for x in r["rooms"]} == {"Real other", "Real none", "(other)", "(no project)"}
+
+
+def test_non_finite_room_order_falls_back(tmp_path):
+    from tix import rooms
+
+    d = tmp_path / "desk" / "rooms"
+    d.mkdir(parents=True)
+    for name, val in (("a", "nan"), ("b", "Infinity"), ("c", "1e999"), ("d", "-inf"), ("e", "3")):
+        (d / f"{name}.md").write_text(f"---\norder: {val}\nprojects: [p]\n---\n")
+    got = {r["slug"]: r["order"] for r in rooms.load_rooms(tmp_path)}
+    assert got == {"a": 1e9, "b": 1e9, "c": 1e9, "d": 1e9, "e": 3.0}
+    json.dumps(got, allow_nan=False)
+
+
+def test_coarse_thread_count_precedes_project_cap(monkeypatch):
+    con = build_year_db(5, 4)
+    monkeypatch.setattr(query, "COARSE_MAX_PROJECTS", 2)
+    capped = query.rows(con, T0, T0 + 60 * 86400, 1500, 1800)
+    monkeypatch.setattr(query, "COARSE_MAX_PROJECTS", 100)
+    full = query.rows(con, T0, T0 + 60 * 86400, 1500, 1800)
+    assert capped["more_projects"] == 4 and capped["threads"] == full["threads"] > 0
+
+
+def test_token_free_bins_skip_usage_session_resolution(monkeypatch):
+    con = build_rows_db()
+    calls = []
+    real = query.window_threads
+    monkeypatch.setattr(query, "window_threads", lambda c, a, b, require_states=True: calls.append(require_states) or real(c, a, b, require_states))
+    query.bins(con, T0, T0 + 5000, 10, 1800, project="proj", with_tokens=False)
+    assert calls == [True]
+    calls.clear()
+    query.bins(con, T0, T0 + 5000, 10, 1800, project="proj")
+    assert calls == [True, False]

@@ -7,6 +7,7 @@ block of top-level `key: value` lines; `title:` and `order:` scalars and a flow 
 
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 
@@ -68,6 +69,8 @@ def load_rooms(vault: Path | None) -> list[dict]:
         try:
             order = float(fm.get("order", 1e9))
         except (TypeError, ValueError):
+            order = 1e9
+        if not math.isfinite(order):  # NaN/Infinity would serialize as non-JSON
             order = 1e9
         title = fm.get("title") if isinstance(fm.get("title"), str) else f.stem
         rooms.append({"slug": f.stem, "title": title or f.stem, "order": order, "projects": projects})

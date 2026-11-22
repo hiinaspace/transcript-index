@@ -37,20 +37,22 @@ async function main() {
     if (i > 100) { console.error('server did not start\n' + serr); srv.kill(); process.exit(2); }
     await sleep(200);
   }
-  const browser = await chromium.launch({executablePath: process.env.CHROMIUM || undefined, args: ['--no-sandbox']});
   const results = [];
-  try {
+  let browser = null;
+  try {   // the server is already up: every exit path, a failed browser launch included, stops it
+    browser = await chromium.launch({executablePath: process.env.CHROMIUM || undefined, args: ['--no-sandbox']});
     for (const range of ['90d', 'all']) results.push(await runRange(browser, base, range));
-  } finally { await browser.close(); srv.kill(); }
+  } finally { if (browser) await browser.close(); srv.kill(); }
   report(results);
 }
 
 async function runRange(browser, base, range) {
   const page = await browser.newPage({viewport: {width: 1440, height: 900}});
-  const sizes = [], pend = [];
+  const sizes = [], pend = [], bad = [];
   page.on('response', r => {
     const u = new URL(r.url());
     if (!u.pathname.startsWith('/api/')) return;
+    if (!r.ok()) bad.push(`${r.status()} ${u.pathname}${u.search.slice(0, 60)}`);
     pend.push(r.body().then(b => sizes.push({ep: u.pathname, bytes: b.length, wire: +(r.headers()['content-length'] || 0), ms: 0})).catch(() => {}));
   });
   const errs = [];
@@ -66,7 +68,13 @@ async function runRange(browser, base, range) {
     requestAnimationFrame(tick);
   });
   const nLoad = sizes.length;
-  const settle = async () => { await sleep(900); await page.waitForFunction(() => !/loading/.test(document.getElementById('status').textContent), null, {timeout: 120000}); };
+  // settled = not loading; an error status (the viewer writes API failures there) fails the gate
+  const settle = async () => {
+    await sleep(900);
+    await page.waitForFunction(() => !/loading/.test(document.getElementById('status').textContent), null, {timeout: 120000});
+    const st = await page.evaluate(() => { const s = document.getElementById('status'); return s.className === 'err' ? s.textContent : ''; });
+    if (st) bad.push('status: ' + st);
+  };
   const m = page.mouse;
   const phases = {};
   const mark = async name => { phases[name] = await page.evaluate(() => { const o = {ms: window.__ms.slice(), fr: window.__frames.slice(), sec: window.__sec ? Object.fromEntries(Object.entries(window.__sec).map(([k, v]) => [k, v.splice(0)])) : {}}; window.__ms = []; window.__frames = []; return o; }); };
@@ -112,7 +120,7 @@ async function runRange(browser, base, range) {
   await Promise.all(pend);
   const level = await page.evaluate(() => document.getElementById('status').textContent);
   await page.close();
-  return {range, phases, sizes, nLoad, errs, status: level};
+  return {range, phases, sizes, nLoad, errs, bad, status: level};
 }
 
 function report(results) {
@@ -133,9 +141,10 @@ function report(results) {
     const byEp = {};
     for (const s of r.sizes) { const e = (byEp[s.ep] ||= {n: 0, max: 0, wire: 0}); e.n++; e.max = Math.max(e.max, s.bytes); e.wire = Math.max(e.wire, s.wire); }
     console.log('responses (decoded max KB / wire max KB / count): ' + Object.entries(byEp).map(([k, v]) => `${k} ${(v.max / 1024).toFixed(0)}/${(v.wire / 1024).toFixed(0)}/${v.n}`).join(', '));
-    const ok = p95 < 8 && big.bytes <= 300 * 1024 && !r.errs.length;
-    console.log(`gate: p95 draw ${p95.toFixed(2)} ms (< 8), largest response ${(big.bytes / 1024).toFixed(0)} KB ${big.ep} (<= 300), page errors ${r.errs.length}: ${ok ? 'PASS' : 'FAIL'}`);
+    const ok = p95 < 8 && big.bytes <= 300 * 1024 && !r.errs.length && !r.bad.length;
+    console.log(`gate: p95 draw ${p95.toFixed(2)} ms (< 8), largest response ${(big.bytes / 1024).toFixed(0)} KB ${big.ep} (<= 300), page errors ${r.errs.length}, failed API responses ${r.bad.length}: ${ok ? 'PASS' : 'FAIL'}`);
     if (r.errs.length) console.log(r.errs.slice(0, 3).join('\n'));
+    if (r.bad.length) console.log(r.bad.slice(0, 3).join('\n'));
     if (!ok) fail = true;
     out.results.push({range: r.range, p95, maxResp: big.bytes, byEp, phases: Object.fromEntries(Object.entries(r.phases).map(([k, v]) => [k, {n: v.ms.length, p50: pct(v.ms, .5), p95: pct(v.ms, .95), max: Math.max(0, ...v.ms), rafp95: pct(v.fr, .95)}]))});
   }

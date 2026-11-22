@@ -465,7 +465,7 @@ function drawHead() {
     for (const k of [0, cap / 2, cap]) g.fillText(String(k), LW - 6, yv(k));
   }
   g.textAlign = 'left'; g.fillStyle = '#a4abb9'; g.fillText('threads in each state', 8, 12);
-  if (data) { g.fillStyle = '#6f7788'; g.fillText('peak ' + head._peak.toFixed(0) + (head._peak > head._cap ? ', axis capped' : ''), 8, 27);
+  if (data && head._peak != null && bm.head) { g.fillStyle = '#6f7788'; g.fillText('peak ' + head._peak.toFixed(0) + (head._peak > head._cap ? ', axis capped' : ''), 8, 27);
     g.fillStyle = '#a4abb9'; g.fillText('tokens in+out', 8, CH + PKH + 4 + TKH / 2); g.fillStyle = '#6f7788'; g.textAlign = 'right'; g.fillText(fmtN(head._tmax) + '/bin', LW - 6, CH + PKH + 4 + TKH / 2); g.textAlign = 'left'; }
   g.fillStyle = '#a4abb9'; g.fillText('parked on S', 8, CH + 2 + PKH / 2);
   buildTicks(g);
@@ -497,7 +497,7 @@ function layoutRows() {
   const add = (o, h) => { o.y = y; o.h = h; y += h; items.push(o); return o; };
   if (r && r.level === 'coarse') {
     for (const room of r.rooms) {
-      const col = S.collapsed.has(room.slug);
+      const col = S.collapsed.has(room.id);
       add({t: 'room', room, col, g, dim: room.dim}, PH);
       if (!col) for (const p of room.projects) add({t: 'cp', p, room, g, dim: p.dim || room.dim}, RH);
       y += GAP; g++;
@@ -556,23 +556,26 @@ function renderRowsCache() {
   const r = f.rows, span = f.v1 - f.v0, range = r.t1 - r.t0;
   const cw = Math.min(MAX_CACHE_W, Math.max(PW, Math.round(PW * range / span)));
   const [o] = offscreen('rows', cw, rowsH), [lo] = offscreen('labels', LW, rowsH);
-  o.f0 = r.t0; o.kx = cw / range; o.cy0 = SY;
+  o.f0 = r.t0; o.kx = cw / range; o.dy0 = Math.round(SY * DPR); o.cy0 = o.dy0 / DPR;
   for (const b of [bm.rows, bm.labels]) { const n = b.alt || (b.alt = document.createElement('canvas')); if (n.width !== b.c.width || n.height !== b.c.height) { n.width = b.c.width; n.height = b.c.height; } n.getContext('2d'); }
   paintRows(SY, SY + rowsH);
 }
 // Scrolling moves what is already in the bitmaps and paints only the rows that came into view.
 function scrollRows() {
-  const o = bm.rows, d = SY - o.cy0;
+  // The bitmaps keep an integer device-pixel origin (dy0): each copy moves them by the difference
+  // of two rounded origins, so rounding never accumulates and cy0 stays exactly what was painted.
+  const o = bm.rows, nd = Math.round(SY * DPR), shift = nd - o.dy0, d = shift / DPR;
   if (Math.abs(d) >= rowsH * 0.9) { renderRowsCache(); return; }
+  if (!shift) return;
   for (const k of ['rows', 'labels']) {   // ping-pong: copying a canvas onto itself is slow in software canvas
     const b = bm[k], c = b.c, n = b.alt || (b.alt = document.createElement('canvas'));
     if (n.width !== c.width || n.height !== c.height) { n.width = c.width; n.height = c.height; }
     const g = n.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, n.width, n.height);
-    g.drawImage(c, 0, -Math.round(d * DPR)); g.setTransform(DPR, 0, 0, DPR, 0, 0);
+    g.drawImage(c, 0, -shift); g.setTransform(DPR, 0, 0, DPR, 0, 0);
     b.alt = c; b.c = n;
   }
-  o.cy0 = SY;
-  paintRows(d > 0 ? SY + rowsH - d : SY, d > 0 ? SY + rowsH : SY - d);
+  o.dy0 = nd; o.cy0 = nd / DPR;
+  paintRows(d > 0 ? o.cy0 + rowsH - d : o.cy0, d > 0 ? o.cy0 + rowsH : o.cy0 - d);
 }
 // Paint the items overlapping content rows [from, to) into the bars and labels bitmaps (top at o.cy0).
 function paintRows(from, to) {
@@ -685,7 +688,7 @@ function draw() {
   if (which.h) timed('head', drawHead);
   const o = bm.rows;
   if (fetched && (caches.rows || !o)) { built = true; timed('cache', renderRowsCache); }
-  else if (fetched && o.cy0 !== SY) timed('cache', scrollRows);
+  else if (fetched && o.dy0 !== Math.round(SY * DPR)) timed('cache', scrollRows);
   if (which.r || which.h) timed('rows', drawRows);
   if (caches.head || caches.ov) redraw('ho');
   if (which.h || which.o) $('range').textContent = `${fmtT(S.t0)} to ${fmtT(S.t1)} · ${fmtD(S.t1 - S.t0)}`;
@@ -756,6 +759,15 @@ for (const b of $('metric').children) b.onclick = () => {
 
 // ---------------------------------------------------------------- overview interaction
 let ovDrag = null;
+// What a pointer at x is over: the left / right resize handle, the window body, or outside it.
+// Handles reach 6 px outward; they reach inward only while the window is wide enough to keep a
+// body to grab (a narrow window, typical for a day in a year, would otherwise be all handle).
+function ovZone(mx, x0, x1) {
+  const inw = x1 - x0 >= 18 ? 6 : 0;
+  if (mx >= x0 - 6 && mx < x0 + inw) return 'l';
+  if (mx > x1 - inw && mx <= x1 + 6) return 'r';
+  return mx >= x0 && mx <= x1 ? 'move' : 'out';
+}
 ov.addEventListener('wheel', e => {
   const rc = ov.getBoundingClientRect(), mx = e.clientX - rc.left;
   if (mx < LW) return;
@@ -767,10 +779,8 @@ ov.addEventListener('pointerdown', e => {
   const rc = ov.getBoundingClientRect(), mx = e.clientX - rc.left;
   if (e.button !== 0 || mx < LW) return;
   const [x0, x1] = ov._win || [LW, LW];
-  let mode = 'move';
-  if (Math.abs(mx - x0) <= 6) mode = 'l';
-  else if (Math.abs(mx - x1) <= 6) mode = 'r';
-  else if (mx < x0 || mx > x1) { const c = OT(mx), h = (S.t1 - S.t0) / 2; setView(c - h, c + h); }
+  let mode = ovZone(mx, x0, x1);
+  if (mode === 'out') { const c = OT(mx), h = (S.t1 - S.t0) / 2; setView(c - h, c + h); mode = 'move'; }
   ovDrag = {mode, mx, t0: S.t0, t1: S.t1};
   ov.setPointerCapture(e.pointerId);
   tip.style.display = 'none';
@@ -779,7 +789,8 @@ ov.addEventListener('pointermove', e => {
   const rc = ov.getBoundingClientRect(), mx = e.clientX - rc.left;
   if (!ovDrag) {
     const [x0, x1] = ov._win || [0, 0];
-    ov.style.cursor = mx < LW ? 'default' : Math.abs(mx - x0) <= 6 || Math.abs(mx - x1) <= 6 ? 'ew-resize' : mx > x0 && mx < x1 ? 'grab' : 'pointer';
+    const z = ovZone(mx, x0, x1);
+    ov.style.cursor = mx < LW ? 'default' : z === 'l' || z === 'r' ? 'ew-resize' : z === 'move' ? 'grab' : 'pointer';
     if (mx >= LW && S.meta && S.meta.min != null) tipShow(e, `<div class="m">${fmtT(OT(mx))}</div>`); else tip.style.display = 'none';
     return;
   }
@@ -851,7 +862,7 @@ body.addEventListener('pointerup', e => {
   }
   const it = itemAt(d.my + SY);
   if (it && it.t === 'room') {
-    S.collapsed.has(it.room.slug) ? S.collapsed.delete(it.room.slug) : S.collapsed.add(it.room.slug);
+    S.collapsed.has(it.room.id) ? S.collapsed.delete(it.room.id) : S.collapsed.add(it.room.id);
     saveHash(); layoutRows(); caches.rows = true; redraw('r');
   } else if (it && it.t === 'row' && it.x.nsub > 0) {
     S.expanded.has(it.x.sid) ? S.expanded.delete(it.x.sid) : S.expanded.add(it.x.sid);
@@ -871,13 +882,13 @@ const tipShow = (e, html) => {
 };
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
 function pick(iv, base, t, tol) {
-  let best = null, bi = false;
-  for (const v of iv) {
+  let best = null, bi = false, bd = Infinity;
+  for (const v of iv) {   // a bar containing the pointer beats any nearby one; else the nearest
     const a = base + v[0], b = base + v[1];
-    if (t >= a - tol && t <= b + tol) {
-      const ins = t >= a && t <= b;
-      if (!best || (ins && !bi) || (ins && bi && v[2] < best[2])) { best = v; bi = ins; }
-    }
+    const d = t < a ? a - t : t > b ? t - b : 0;
+    if (d > tol) continue;
+    const ins = d === 0;
+    if (!best || (ins && !bi) || (ins === bi && (ins ? v[2] < best[2] : d < bd))) { best = v; bi = ins; bd = d; }
   }
   return best;
 }
@@ -904,9 +915,9 @@ function hoverRows(e) {
       html = `<b>${esc(p.name)}</b><div class="m">wall ${hrs(p.wall)} · agent-hours ${hrs(p.agent)}<br>${p.roots} sessions, ${p.n_sub} subagent threads active in the window</div>` +
         `<div class="m">agent-hours by state: model ${hrs(p.st.inference)}, tools ${hrs(p.st.tool)}, background ${hrs(p.st.wait_background)}</div>`;
     } else {
-      const cs = r.cs, v = p.iv.find(v => t >= r.t0 + v[0] * cs - tol && t <= r.t0 + v[1] * cs + tol);
+      const cs = r.cs, v = pick(p.iv.map(v => [v[0] * cs, v[1] * cs, v[2], v[3]]), r.t0, t, tol);
       if (v) {
-        const a = r.t0 + v[0] * cs, b = r.t0 + v[1] * cs, st = r.states[v[2]];
+        const a = r.t0 + v[0], b = r.t0 + v[1], st = r.states[v[2]];   // v is in seconds here, see the map above
         html = `<b>${esc(p.name)}</b><div><span style="color:${COL[st]}">■</span> mostly ${LBL[st]}</div>` +
           `<div class="m">mean active threads: ${LVL_TXT[v[3] - 1]}<br>${fmtT(a)} to ${fmtT(b)} (${fmtD(b - a)})<br>coarse view: zoom in for sessions</div>`;
       }
@@ -1005,7 +1016,10 @@ $('filter').addEventListener('input', e => {
 $('legend').innerHTML = [['inference', 'model working'], ['tool', 'tools'], ['wait_background', 'background job'], ['wait_s', 'waiting on S'],
   ['park', 'parked on S (30 min+)'], ['subagent', 'waiting on subagent'], ['wait_other', 'other']]
   .map(([k, t]) => `<span><i style="background:${COL[k]}"></i>${t}</span>`).join('');
-addEventListener('hashchange', () => { readHash(); syncSelbar(); lodOn(); if (fetched) fetched.key = ''; scheduleLoad(0); redraw('ohr'); });
+addEventListener('hashchange', () => {
+  readHash(); syncSelbar(); lodOn(); if (fetched) fetched.key = ''; scheduleLoad(0); redraw('ohr');
+  if (!ovData || ovData.key !== filterQS()) loadOverview();   // the whole-history strip follows the filter too
+});
 
 (async function init() {
   try { S.meta = await (await fetch('/api/meta')).json(); } catch (e) { S.meta = null; }
