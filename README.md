@@ -33,7 +33,7 @@ uv run tix sql "select ..."
 A prototype "what are my agents doing right now" page fed by Claude Code hooks: per session and per
 subagent, whether it is in inference, in a tool (which, how long), waiting on S, or idle, with a
 30-minute strip per agent and a mascot (thinking vs spinning on a chair, escalating on long tools).
-Stdlib only; nothing is written to disk unless `--record`. The daemon binds loopback, has no auth.
+Stdlib only; nothing is written to disk unless `--record`. The daemon binds loopback by default and has no auth.
 
 ```
 uv run tix live daemon                       # http://127.0.0.1:8766/  (--long-tool 60 --very-long-tool 600)
@@ -49,14 +49,19 @@ uv run tix live settings > /tmp/live-hooks.json     # fragment with this checkou
 claude --settings /tmp/live-hooks.json
 ```
 
-Remove it by exiting that session (or just not passing `--settings`); delete the fragment if you like.
+The fragment runs the hook with the Python that generated it (`sys.executable`, shell-quoted), so regenerate it if you move the checkout or its venv. Remove it by exiting that session (or just not passing `--settings`); delete the fragment if you like.
 `tix/live/hooks.example.json` is the same fragment with a placeholder path.
 The forwarder (`tix/live/hook.py`, run as plain `python3`) sends a reduced event (event name, session and
-agent ids, tool name and id, cwd, notification type, a two-word Bash prefix, duration) to the daemon with a
-0.3 s timeout and always exits 0 with no output. Prompts, tool inputs and outputs, and assistant text are never
-sent. `TIX_LIVE_URL` overrides the daemon URL. Hook events used: SessionStart, UserPromptSubmit, PreToolUse,
+agent ids, tool name and id, cwd, notification type, a Bash command label, duration) to the daemon with a
+0.3 s timeout and always exits 0 with no output. `TIX_LIVE_URL` may be http or https (TLS is used for https); any other scheme sends nothing. Prompts, tool inputs and outputs, and assistant text are never
+sent. The Bash label is the program's basename (leading `NAME=value` words and `env` skipped), plus the next word only for git, uv, cargo, npm, pnpm, kubectl, docker, nix, systemctl, gh and tix; an unparsable command is `?`, and nothing else from the command line leaves the forwarder. Hook events used: SessionStart, UserPromptSubmit, PreToolUse,
 PostToolUse, PostToolUseFailure, PostToolBatch, PermissionRequest, PermissionDenied, Notification,
 SubagentStart, SubagentStop, Stop, StopFailure, SessionEnd.
+
+LAN viewing: `--host 198.51.100.7` (a specific address) or `--host 0.0.0.0` is allowed, and the Host check then also
+accepts that literal address (any IP literal for a wildcard bind) plus each `--allow-host NAME`; other Host names are
+still refused (DNS-rebinding guard). A non-loopback bind exposes session ids, cwd basenames and tool labels to that
+network, unauthenticated, and lets anyone there post events. Use it on a trusted LAN only.
 
 Known gaps: no hook fires when you interrupt a turn (Stop is skipped), so an interrupted agent keeps showing
 inference or tool until its next event; there is no "permission granted" event, so a granted prompt keeps

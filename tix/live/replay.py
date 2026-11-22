@@ -9,6 +9,7 @@ with --speed: for a short demo run the daemon with --long-tool 8 --very-long-too
 from __future__ import annotations
 
 import json
+import math
 import time
 import urllib.request
 
@@ -42,6 +43,8 @@ def post(url: str, e: dict) -> None:
 
 
 def run(path: str, url: str, speed: float = 1.0, loop: bool = False) -> int:
+    if not math.isfinite(speed) or speed <= 0:
+        raise ValueError("speed must be finite and greater than 0")
     evs = load(path)
     if not evs:
         print("no events")

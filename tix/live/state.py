@@ -15,6 +15,10 @@ Everything here is pure: callers pass `now`, so tests need no clock.
 
 from __future__ import annotations
 
+import math
+import os
+import re
+import shlex
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -26,19 +30,51 @@ REDUCED_KEYS = (
     "ev", "sid", "aid", "atype", "tool", "tuid", "cwd", "ts", "ntype", "cmd", "dur", "intr", "bg",
 )
 
-BASH_PREFIX_WORDS = 2
-BASH_PREFIX_CHARS = 24
+LABEL_CHARS = 24
+SUBCMD_TOOLS = frozenset(
+    "git uv cargo npm pnpm kubectl docker nix systemctl gh tix".split()
+)
+_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_PROG = re.compile(r"[A-Za-z0-9._+-]{1,%d}" % LABEL_CHARS)
+_SUB = re.compile(r"[a-z][a-z0-9-]{0,%d}" % (LABEL_CHARS - 1))
+_ENV_ARG_FLAGS = frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"})
 
 
-def cmd_prefix(command) -> str:
-    """Short, low-risk prefix of a shell command: first two words, env assignments skipped."""
-    if not isinstance(command, str):
+def cmd_label(command) -> str:
+    """Privacy-conservative label for a shell command: the program's basename, plus the next word
+    only for a few subcommand tools. Nothing else from the command line leaves the forwarder.
+    Leading NAME=value words and `env` (with its flags and assignments) are skipped. A command
+    that does not parse, or whose program word is odd, is just "?". Idempotent on its own output.
+    Keep in sync with tix/live/hook.py (a test compares them)."""
+    if not isinstance(command, str) or not command.strip():
         return ""
-    words = [w for w in command.split() if w]
-    while words and "=" in words[0] and not words[0].startswith(("-", "=")):
-        words.pop(0)
-    out = " ".join(w[:BASH_PREFIX_CHARS] for w in words[:BASH_PREFIX_WORDS])
-    return out[:BASH_PREFIX_CHARS * 2]
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return "?"
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if _ASSIGN.match(w):
+            i += 1
+        elif os.path.basename(w) == "env":
+            i += 1
+            while i < len(words) and (words[i].startswith("-") or _ASSIGN.match(words[i])):
+                i += 2 if words[i] in _ENV_ARG_FLAGS else 1
+        else:
+            break
+    if i >= len(words):
+        return "?"
+    prog = os.path.basename(words[i])
+    if not _PROG.fullmatch(prog):
+        return "?"
+    if prog in SUBCMD_TOOLS and i + 1 < len(words) and _SUB.fullmatch(words[i + 1]):
+        return f"{prog} {words[i + 1]}"
+    return prog
+
+
+def finite(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
 def reduce(payload: dict, ts: float | None = None) -> dict | None:
@@ -70,13 +106,14 @@ def reduce(payload: dict, ts: float | None = None) -> dict | None:
     if isinstance(ntype, str) and ntype:
         out["ntype"] = ntype[:40]
     cmd = payload.get("cmd")
-    if cmd is None and tool == "Bash":
+    if not isinstance(cmd, str) and tool == "Bash":
         ti = payload.get("tool_input")
-        cmd = cmd_prefix(ti.get("command")) if isinstance(ti, dict) else ""
-    if isinstance(cmd, str) and cmd:
-        out["cmd"] = cmd[: BASH_PREFIX_CHARS * 2]
+        cmd = ti.get("command") if isinstance(ti, dict) else ""
+    lab = cmd_label(cmd)
+    if lab:
+        out["cmd"] = lab
     dur = payload.get("duration_ms", payload.get("dur"))
-    if isinstance(dur, (int, float)) and not isinstance(dur, bool):
+    if finite(dur):
         out["dur"] = int(dur)
     intr = payload.get("is_interrupt", payload.get("intr"))
     if intr is True:
@@ -87,7 +124,7 @@ def reduce(payload: dict, ts: float | None = None) -> dict | None:
     if isinstance(bg, int) and not isinstance(bg, bool) and bg:
         out["bg"] = bg
     t = ts if ts is not None else payload.get("ts")
-    if isinstance(t, (int, float)) and not isinstance(t, bool):
+    if finite(t):
         out["ts"] = float(t)
     return out
 
@@ -122,6 +159,9 @@ class Agent:
     tools: dict[str, OpenTool] = field(default_factory=dict)
     tomb: deque = field(default_factory=lambda: deque(maxlen=256))  # closed tool ids
     hist: list[list] = field(default_factory=list)  # [state, t0, t1, wait_kind], closed
+    long: list[list] = field(default_factory=list)  # [t0, t1] spans of closed calls past long_tool
+    wait_for: set = field(default_factory=set)  # open tool ids a permission/dialog wait belongs to
+    wait_bound: bool = False
 
 
 @dataclass
@@ -161,20 +201,60 @@ class Machine:
         if a.state != "ended":
             a.hist.append([a.state, a.since, t, a.wait_kind])
         a.state, a.wait_kind, a.since = state, kind, t
+        if state != "wait" or kind == "stop":
+            a.wait_for, a.wait_bound = set(), False
         cut = t - self.cfg.history
         while a.hist and a.hist[0][2] < cut:
             a.hist.pop(0)
+        while a.long and a.long[0][1] < cut:
+            a.long.pop(0)
         return True
+
+    def _close_tool(self, a: Agent, tuid: str, t: float) -> bool:
+        tool = a.tools.pop(tuid, None)
+        a.tomb.append(tuid)
+        a.wait_for.discard(tuid)
+        if tool is None:
+            return False
+        if t - tool.started > self.cfg.long_tool:
+            a.long.append([tool.started + self.cfg.long_tool, t])
+            a.long.sort()
+        return True
+
+    def _clear_tools(self, a: Agent, t: float) -> None:
+        for tuid in list(a.tools):
+            self._close_tool(a, tuid, t)
+
+    def _wait_on(self, a: Agent, t: float, kind: str, candidates: set) -> bool:
+        """Enter or extend a wait on S that belongs to the open calls in `candidates`."""
+        changed = self._set(a, "wait", t, kind)
+        if candidates:
+            a.wait_for |= candidates
+            a.wait_bound = True
+        return changed
 
     def _after_tool_closed(self, a: Agent, t: float) -> None:
         if a.state == "ended":
             return
+        if a.state == "wait" and a.wait_kind in ("permission", "notification"):
+            # the wait belongs to specific calls; it ends when they are all done
+            still = a.wait_for & set(a.tools) if a.wait_bound else set(a.tools)
+            if still:
+                return
+            self._set(a, "tool" if a.tools else "inference", t)
+            return
         if a.tools:
             if a.state == "inference":  # a stray late Pre re-opened work; show it
                 self._set(a, "tool", t)
-            return  # still tool, or waiting on a permission for a sibling
-        if a.state in ("tool", "inference") or (a.state == "wait" and a.wait_kind == "permission"):
+            return
+        if a.state in ("tool", "inference"):
             self._set(a, "inference", t)
+
+    def _ts(self, e: dict, now: float) -> float:
+        t = e.get("ts")
+        if not finite(t) or abs(t - now) > 86400:
+            return now
+        return float(t)
 
     def apply(self, e: dict, now: float | None = None) -> str | None:
         """Apply one reduced event. Returns the session id when anything visible changed."""
@@ -182,9 +262,7 @@ class Machine:
         ev, sid = e.get("ev"), e.get("sid")
         if not ev or not sid:
             return None
-        t = e.get("ts")
-        if not isinstance(t, (int, float)) or abs(t - now) > 86400:
-            t = now
+        t = self._ts(e, now)
         s = self.sessions.get(sid)
         if s is None:
             if ev == "SessionEnd":
@@ -221,7 +299,7 @@ class Machine:
             a = s.agents.get(aid)
             if a is None or not is_sub:
                 return None
-            a.tools.clear()
+            self._clear_tools(a, t)
             if self._set(a, "ended", t):
                 a.ended_at = t
             return sid
@@ -239,48 +317,49 @@ class Machine:
             if not a.tools and a.state == "inference" and a.since == a.created:
                 changed |= self._set(a, "idle", t)
         elif ev == "UserPromptSubmit":
-            a.tools.clear()
+            self._clear_tools(a, t)
             changed |= self._set(a, "inference", t)
         elif ev == "PreToolUse":
             tuid = e.get("tuid") or f"anon-{len(a.tools)}-{t}"
-            if tuid in a.tomb:  # its Post arrived first (out of order)
+            if tuid in a.tomb or tuid in a.tools:  # finished already, or a duplicate Pre
                 return sid if changed else None
-            if tuid not in a.tools:
-                name = e.get("tool") or "tool"
-                a.tools[tuid] = OpenTool(name, e.get("cmd", ""), t)
-            changed |= self._set(a, "tool", t)
+            a.tools[tuid] = OpenTool(e.get("tool") or "tool", e.get("cmd", ""), t)
+            changed = True  # the visible tool count changed even if the state did not
+            if not (a.state == "wait" and a.wait_bound):  # a sibling starting does not answer
+                self._set(a, "tool", t)  # a pending prompt for another call
         elif ev in ("PostToolUse", "PostToolUseFailure", "PermissionDenied"):
             tuid = e.get("tuid")
             if tuid:
-                if tuid in a.tools:
-                    del a.tools[tuid]
-                    changed = True
-                else:
-                    a.tomb.append(tuid)
+                if tuid in a.tomb:
+                    return sid if changed else None  # duplicate Post
+                changed |= self._close_tool(a, tuid, t)
             elif a.tools and ev != "PermissionDenied":
                 # no id: close the oldest open call of the same tool name, if any
                 for k, v in list(a.tools.items()):
                     if v.name == e.get("tool"):
-                        del a.tools[k]
-                        changed = True
+                        changed |= self._close_tool(a, k, t)
                         break
+            before = (a.state, a.wait_kind)
             self._after_tool_closed(a, t)
-            changed = True
+            changed |= before != (a.state, a.wait_kind)
         elif ev == "PostToolBatch":
             if not a.tools and a.state == "tool":
                 changed |= self._set(a, "inference", t)
         elif ev == "PermissionRequest":
-            changed |= self._set(a, "wait", t, "permission")
+            name = e.get("tool")
+            cands = {k for k, v in a.tools.items() if name and v.name == name} or set(a.tools)
+            changed |= self._wait_on(a, t, "permission", cands)
         elif ev == "Notification":
             nt = e.get("ntype", "")
             if nt == "permission_prompt":
-                changed |= self._set(a, "wait", t, "permission")
+                if not (a.state == "wait" and a.wait_kind == "permission"):
+                    changed |= self._wait_on(a, t, "permission", set(a.tools))
             elif nt in ("elicitation_dialog", "elicitation_url_dialog", "agent_needs_input"):
-                changed |= self._set(a, "wait", t, "notification")
+                changed |= self._wait_on(a, t, "notification", set(a.tools))
             elif nt == "idle_prompt" and a.state == "wait" and a.wait_kind == "stop":
                 changed |= self._set(a, "idle", t)
         elif ev in ("Stop", "StopFailure"):
-            a.tools.clear()
+            self._clear_tools(a, t)
             changed |= self._set(a, "wait", t, "stop")
         else:
             return None  # unknown event: ignore without touching state
@@ -351,6 +430,9 @@ class Machine:
             "since": a.since,
             "iv": self.intervals(a, now, window),
         }
+        lo = now - window
+        d["long"] = [[max(x, lo), y] for x, y in a.long if y >= lo]
+        d["opened"] = sorted(t.started for t in a.tools.values())
         if a.tools:
             oldest = min(a.tools.values(), key=lambda x: x.started)
             d["tool"] = {

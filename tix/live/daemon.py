@@ -9,6 +9,7 @@ Nothing is written to disk unless --record FILE (reduced events, JSONL, for repl
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import queue
 import threading
@@ -22,15 +23,53 @@ PAGE = Path(__file__).with_name("page.html")
 MAX_BODY = 16 * 1024
 FLUSH = 0.1
 WINDOW = 1800.0
+SUB_MAX = 500
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+WILDCARD = ("", "0.0.0.0", "::")
+
+
+def host_allowed(header: str, bind: str, extra=()) -> bool:
+    """DNS-rebinding guard: the Host header must name this daemon. Loopback names always; the
+    bound address when it is a specific one; any --allow-host name; and, for a wildcard bind,
+    any IP literal (a rebinding attacker needs a hostname)."""
+    h = (header or "").strip().lower()
+    if h.startswith("["):
+        name = h[1 : h.index("]")] if "]" in h else h
+    elif h.count(":") == 1:
+        name = h.split(":")[0]
+    else:
+        name = h
+    if not name:
+        return False
+    ok = set(LOOPBACK) | {x.lower() for x in extra}
+    if bind not in WILDCARD:
+        ok.add(bind.lower())
+    if name in ok:
+        return True
+    if bind in WILDCARD:
+        try:
+            ipaddress.ip_address(name)
+            return True
+        except ValueError:
+            return False
+    return False
+
+
+class Sub:
+    def __init__(self):
+        self.q: queue.Queue = queue.Queue(maxsize=SUB_MAX)
+        self.evicted = threading.Event()
 
 
 class Hub:
-    def __init__(self, cfg: Config, record: str | None = None):
+    def __init__(self, cfg: Config, record: str | None = None, bind_host: str = "127.0.0.1",
+                 allow_hosts: tuple = ()):
         self.m = Machine(cfg)
+        self.bind_host = bind_host
+        self.allow_hosts = tuple(allow_hosts)
         self.lock = threading.Lock()
-        self.subs: set[queue.Queue] = set()
-        self.dirty: set[str] = set()
-        self.gone: set[str] = set()
+        self.subs: set[Sub] = set()
+        self.touched: set[str] = set()
         self.wake = threading.Event()
         self.stop = threading.Event()
         self.rec = open(record, "a", buffering=1) if record else None
@@ -42,10 +81,11 @@ class Hub:
             return False
         now = time.time()
         with self.lock:
+            e["ts"] = self.m._ts(e, now)  # one effective timestamp for state and recording
             self.events += 1
             sid = self.m.apply(e, now)
             if sid:
-                (self.dirty if sid in self.m.sessions else self.gone).add(sid)
+                self.touched.add(sid)
                 self.wake.set()
             if self.rec:
                 self.rec.write(json.dumps(e, separators=(",", ":")) + "\n")
@@ -55,53 +95,52 @@ class Hub:
         with self.lock:
             return self.m.snapshot(time.time(), WINDOW)
 
-    def subscribe(self) -> queue.Queue:
-        q: queue.Queue = queue.Queue(maxsize=500)
+    def subscribe(self) -> Sub:
+        sub = Sub()
         with self.lock:
-            self.subs.add(q)
-        return q
+            self.subs.add(sub)
+        return sub
 
-    def unsubscribe(self, q: queue.Queue) -> None:
+    def unsubscribe(self, sub: Sub) -> None:
         with self.lock:
-            self.subs.discard(q)
+            self.subs.discard(sub)
+
+    def _put(self, msg: str) -> None:
+        for sub in list(self.subs):
+            try:
+                sub.q.put_nowait(msg)
+            except queue.Full:
+                self.subs.discard(sub)
+                sub.evicted.set()  # its handler ends the stream; EventSource reconnects and resyncs
 
     def _publish(self, kind: str, data: dict) -> None:
-        msg = f"event: {kind}\ndata: {json.dumps(data, separators=(',', ':'))}\n\n"
-        for q in list(self.subs):
-            try:
-                q.put_nowait(msg)
-            except queue.Full:
-                self.subs.discard(q)  # slow reader: drop it, the page reconnects and resyncs
+        self._put(f"event: {kind}\ndata: {json.dumps(data, separators=(',', ':'))}\n\n")
+
+    def flush(self, now: float) -> None:
+        """Publish the final state of every touched session once (called with no lock held)."""
+        with self.lock:
+            touched, self.touched = self.touched, set()
+            for sid in touched:
+                v = self.m.session_view(sid, now, WINDOW)
+                if v:
+                    self._publish("session", {"now": now, "session": v})
+                else:
+                    self._publish("gone", {"now": now, "sid": sid})
+            if not touched:
+                self._put(": ka\n\n")
 
     def pump(self) -> None:
         last_reap = 0.0
         while not self.stop.is_set():
-            self.wake.wait(FLUSH if self.dirty or self.gone else 1.0)
+            self.wake.wait(FLUSH if self.touched else 1.0)
             self.wake.clear()
             time.sleep(FLUSH)  # coalesce bursts
             now = time.time()
-            with self.lock:
-                if now - last_reap > 2:
-                    last_reap = now
-                    for sid in self.m.expire(now):
-                        (self.dirty if sid in self.m.sessions else self.gone).add(sid)
-                dirty, gone = self.dirty, self.gone
-                self.dirty, self.gone = set(), set()
-                for sid in dirty:
-                    v = self.m.session_view(sid, now, WINDOW)
-                    if v:
-                        self._publish("session", {"now": now, "session": v})
-                for sid in gone:
-                    self._publish("gone", {"now": now, "sid": sid})
-                if not dirty and not gone:
-                    self._publish_keepalive()
-
-    def _publish_keepalive(self) -> None:
-        for q in list(self.subs):
-            try:
-                q.put_nowait(": ka\n\n")
-            except queue.Full:
-                self.subs.discard(q)
+            if now - last_reap > 2:
+                last_reap = now
+                with self.lock:
+                    self.touched |= set(self.m.expire(now))
+            self.flush(now)
 
 
 def make_handler(hub: Hub):
@@ -112,8 +151,7 @@ def make_handler(hub: Hub):
             pass
 
         def _host_ok(self) -> bool:  # DNS-rebinding guard
-            host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
-            return host in ("127.0.0.1", "localhost", "::1")
+            return host_allowed(self.headers.get("Host") or "", hub.bind_host, hub.allow_hosts)
 
         def _send(self, code: int, body: bytes, ctype: str) -> None:
             self.send_response(code)
@@ -126,10 +164,13 @@ def make_handler(hub: Hub):
         def do_POST(self):
             if self.path != "/hook" or not self._host_ok():
                 return self._send(404, b"", "text/plain")
-            if "application/json" not in (self.headers.get("Content-Type") or ""):
+            media = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if media != "application/json":
                 return self._send(415, b"", "text/plain")  # forces a CORS preflight from browsers
             try:
                 n = int(self.headers.get("Content-Length") or 0)
+                if n < 0:
+                    return self._send(400, b"", "text/plain")
                 if n > MAX_BODY:
                     return self._send(413, b"", "text/plain")
                 ok = hub.ingest(json.loads(self.rfile.read(n)))
@@ -157,7 +198,7 @@ def make_handler(hub: Hub):
             self._send(404, b"", "text/plain")
 
         def _sse(self):
-            q = hub.subscribe()
+            sub = hub.subscribe()
             try:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -166,28 +207,40 @@ def make_handler(hub: Hub):
                 snap = json.dumps(hub.snapshot(), separators=(",", ":"))
                 self.wfile.write(f"retry: 1500\nevent: snap\ndata: {snap}\n\n".encode())
                 self.wfile.flush()
-                while not hub.stop.is_set():
+                idle = 0
+                while not hub.stop.is_set() and not sub.evicted.is_set():
                     try:
-                        msg = q.get(timeout=15)
+                        msg = sub.q.get(timeout=1)
+                        idle = 0
                     except queue.Empty:
-                        msg = ": ka\n\n"
+                        idle += 1
+                        if idle < 15:
+                            continue
+                        idle, msg = 0, ": ka\n\n"
+                    if sub.evicted.is_set():
+                        break
                     self.wfile.write(msg.encode())
                     self.wfile.flush()
             except (OSError, ValueError):
                 pass
             finally:
-                hub.unsubscribe(q)
+                hub.unsubscribe(sub)
 
     return H
 
 
-def serve(host: str, port: int, cfg: Config, record: str | None = None) -> None:
-    hub = Hub(cfg, record)
+def serve(host: str, port: int, cfg: Config, record: str | None = None,
+          allow_hosts: tuple = ()) -> None:
+    hub = Hub(cfg, record, bind_host=host, allow_hosts=allow_hosts)
     srv = ThreadingHTTPServer((host, port), make_handler(hub))
     srv.daemon_threads = True
     threading.Thread(target=hub.pump, daemon=True).start()
-    if host not in ("127.0.0.1", "localhost", "::1"):
-        print(f"warning: {host} is not loopback; this daemon has no authentication", flush=True)
+    if host not in LOOPBACK:
+        print(
+            f"warning: bound to {host}: anyone on that network can read session ids, cwd basenames "
+            "and tool labels, and post events; there is no authentication",
+            flush=True,
+        )
     print(f"tix live: http://{host}:{port}/  (POST /hook, GET /events)", flush=True)
     try:
         srv.serve_forever()

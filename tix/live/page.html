@@ -278,7 +278,7 @@ function empty(){
     e.innerHTML="No live sessions yet.<br>Start one with the hooks fragment: <code>claude --settings &lt;(uv run tix live settings)</code> (see README), or run <code>tix live replay tests/live_sample.jsonl</code>.";$("#cards").appendChild(e)}}
   else if(e)e.remove();
 }
-function paintStrip(cv,ivs,now){
+function paintStrip(cv,ivs,now,ag){
   const dpr=Math.max(2,Math.ceil(devicePixelRatio||1)),w=cv.clientWidth,h=26;
   if(!w)return;
   if(cv.width!==w*dpr||cv.height!==h*dpr){cv.width=w*dpr;cv.height=h*dpr}
@@ -287,10 +287,17 @@ function paintStrip(cv,ivs,now){
   for(const [s,a,b] of ivs){
     const x0=X(a),x1=Math.max(X(b),x0+.8),c=s==="wait"?COL.wait:COL[s];if(!c)continue;
     g.fillStyle=c;g.fillRect(x0,3,x1-x0,h-6);
-    if(s==="tool"&&b-a>CFG.long_tool){ // hatch the part beyond the long threshold
-      const hx=X(a+CFG.long_tool);g.save();g.beginPath();g.rect(hx,3,x1-hx,h-6);g.clip();g.strokeStyle="#00000066";g.lineWidth=2;
-      for(let x=hx-h;x<x1+h;x+=6){g.beginPath();g.moveTo(x,h-3);g.lineTo(x+h-6,3);g.stroke()}g.restore()}
   }
+  // hatch only where an individual call was past the long threshold (server spans for closed calls,
+  // plus open calls extended to now), drawn over tool time only
+  const spans=(ag.long||[]).map(v=>[v[0],v[1]]);
+  for(const st of (ag.opened||[]))if(st+CFG.long_tool<now)spans.push([st+CFG.long_tool,now]);
+  spans.sort((p,q)=>p[0]-q[0]);const merged=[];
+  for(const sp of spans){const l=merged[merged.length-1];if(l&&sp[0]<=l[1])l[1]=Math.max(l[1],sp[1]);else merged.push([sp[0],sp[1]])}
+  for(const [s,a0,b0] of ivs){if(s!=="tool")continue;
+    for(const [h0,h1] of merged){const u0=Math.max(a0,h0,lo),u1=Math.min(b0,h1);if(u1<=u0)continue;
+      const x0=X(u0),x1=Math.max(X(u1),x0+.8);g.save();g.beginPath();g.rect(x0,3,x1-x0,h-6);g.clip();g.strokeStyle="#00000066";g.lineWidth=2;
+      for(let x=x0-h;x<x1+h;x+=6){g.beginPath();g.moveTo(x,h-3);g.lineTo(x+h-6,3);g.stroke()}g.restore()}}
   g.fillStyle="#2a2e38";for(const k of [0,1/3,2/3])g.fillRect(Math.round(k*w),0,1,3),g.fillRect(Math.round(k*w),h-3,1,3);
   g.fillStyle="#e6e8ee";g.fillRect(w-1.5,0,1.5,h);
 }
@@ -315,7 +322,7 @@ function refresh(){
       else d="finished";
       l.detail.innerHTML=d;
       l.el.classList.toggle("gone",a.state==="ended");
-      const ivs=intervals(a,now);paintStrip(l.strip,ivs,now);
+      const ivs=intervals(a,now);paintStrip(l.strip,ivs,now,a);
       const sh=share(ivs),tot=sh.i+sh.t;
       l.b1.style.width=tot?(sh.i/tot*100)+"%":"0";l.b2.style.width=tot?(sh.t/tot*100)+"%":"0";
       l.pct.textContent=tot?Math.round(sh.i/tot*100)+" / "+Math.round(sh.t/tot*100)+"%":"no activity";

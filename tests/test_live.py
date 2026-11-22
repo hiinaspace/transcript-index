@@ -303,7 +303,7 @@ def test_reduced_event_has_no_prompt_or_output_fields():
             assert bad not in blob, bad
         assert set(out) <= {"ev", "sid", "aid", "atype", "tool", "tuid", "cwd", "ts", "ntype",
                             "cmd", "dur", "intr", "bg"}
-        assert out["cmd"] == "curl --header"  # env assignment skipped, two words, no URL
+        assert out["cmd"] == "curl"  # label only: program word, no arguments
         assert out["bg"] == 1 and out["dur"] == 12
 
 
@@ -460,3 +460,431 @@ def test_sample_walks_every_state():
                     parallel |= len(a.tools) > 1
     assert {"inference", "tool", "long_tool", "very_long_tool", "waiting_on_s", "idle", "ended"} <= seen
     assert len(subs) == 2 and parallel
+
+
+# ================================================================ review round 2
+
+import math
+import shlex
+import socket
+from http.server import ThreadingHTTPServer
+
+from tix.live import cli as live_cli
+from tix.live import daemon, state
+
+
+def start_daemon(cfg=None, record=None, bind="127.0.0.1", allow_hosts=()):
+    hub = daemon.Hub(cfg or Config(), record, bind_host=bind, allow_hosts=tuple(allow_hosts))
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), daemon.make_handler(hub))
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=hub.pump, daemon=True).start()
+    return hub, srv
+
+
+def stop_daemon(hub, srv):
+    hub.stop.set()
+    srv.shutdown()
+    srv.server_close()
+
+
+def raw_http(port, method, path, headers, body=b""):
+    s = socket.create_connection(("127.0.0.1", port), timeout=5)
+    h = "".join(f"{k}: {v}\r\n" for k, v in headers.items())
+    s.sendall(f"{method} {path} HTTP/1.0\r\n{h}\r\n".encode() + body)
+    out = b""
+    try:
+        while chunk := s.recv(4096):
+            out += chunk
+    except OSError:
+        pass
+    s.close()
+    return out
+
+
+# ---- P1: command label (shlex, allowlist) -------------------------------------------
+
+LABELS = [
+    ("sleep 3", "sleep"),
+    ("git push origin main", "git push"),
+    ("uv run pytest -q", "uv run"),
+    ("/usr/bin/git status", "git status"),
+    ("npm test", "npm test"),
+    ("ls -la /home/x", "ls"),
+    ('FOO="a b SECRETVAL" make all', "make"),
+    ("A=1 B='x y SECRETVAL' git commit -m SECRETVAL", "git commit"),
+    ("env A=b cmd --flag", "cmd"),
+    ('env -u HOME A="p SECRETVAL" /opt/bin/tool arg', "tool"),
+    ("env -i -C /tmp A=b cargo build", "cargo build"),
+    ("git --no-pager log", "git"),  # next word is a flag: no subcommand
+    ("docker run --rm img", "docker run"),
+    ('echo "unterminated', "?"),
+    ("--token=SECRETVAL cmd", "?"),
+    ("$(cat SECRETVAL) x", "?"),
+    ("curl --data 'k SECRETVAL' https://example.invalid", "curl"),
+    ("", ""),
+]
+
+
+def test_command_label_policy():
+    for command, want in LABELS:
+        assert hook.cmd_label(command) == want, command
+        assert state.cmd_label(command) == want, command
+        assert "SECRETVAL" not in hook.cmd_label(command)
+
+
+def test_label_is_idempotent_for_replayed_labels():
+    for command, _ in LABELS:
+        lab = state.cmd_label(command)
+        assert state.cmd_label(lab) == lab
+
+
+def test_assignment_secrets_never_reach_event_or_record_file(tmp_path):
+    rec = tmp_path / "rec.jsonl"
+    hub = daemon.Hub(Config(), str(rec))
+    for command in ('API_KEY="sk SECRETVAL" make', "env TOKEN=SECRETVAL tool", "S=SECRETVAL git push"):
+        p = {"hook_event_name": "PreToolUse", "session_id": SID, "tool_name": "Bash",
+             "tool_use_id": "t" + command[:3], "tool_input": {"command": command}, "cmd": command}
+        assert "SECRETVAL" not in json.dumps(hook.reduce(p, 1.0))
+        assert "SECRETVAL" not in json.dumps(reduce(p, 1.0))
+        assert hub.ingest(p)
+    hub.rec.close()
+    assert "SECRETVAL" not in rec.read_text()
+    assert "SECRETVAL" not in json.dumps(hub.snapshot())
+
+
+# ---- P1: TIX_LIVE_URL scheme --------------------------------------------------------
+
+
+def test_forwarder_connection_selection_by_scheme():
+    assert hook.target("http://127.0.0.1:9/hook") == ("http", "127.0.0.1", 9, "/hook")
+    assert hook.target("http://example.invalid/x") == ("http", "example.invalid", 80, "/x")
+    assert hook.target("https://example.invalid/x") == ("https", "example.invalid", 443, "/x")
+    for bad in ("ftp://h/x", "file:///etc/passwd", "gopher://h", "//h/x", "", "http:///x", "javascript:1"):
+        assert hook.target(bad) is None
+
+
+def test_forwarder_https_url_never_sends_plaintext():
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(2)
+    srv.settimeout(3)
+    port = srv.getsockname()[1]
+    p, _ = run_hook(json.dumps(fat_payload()).encode(), f"https://127.0.0.1:{port}/hook")
+    data = b""
+    try:
+        c, _ = srv.accept()
+        c.settimeout(1)
+        try:
+            data = c.recv(4096)
+        except OSError:
+            pass
+        c.close()
+    except OSError:
+        pass
+    srv.close()
+    assert p.returncode == 0
+    assert data[:1] == b"\x16"  # a TLS ClientHello, not "POST ..."
+    assert b"POST" not in data and SID.encode() not in data
+
+
+def test_forwarder_unsupported_scheme_sends_nothing():
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(2)
+    srv.settimeout(1)
+    port = srv.getsockname()[1]
+    for url in (f"ftp://127.0.0.1:{port}/hook", f"file://127.0.0.1:{port}/hook"):
+        p, _ = run_hook(json.dumps(fat_payload()).encode(), url)
+        assert p.returncode == 0 and p.stdout == b""
+    try:
+        srv.accept()
+        got = True
+    except OSError:
+        got = False
+    srv.close()
+    assert not got
+
+
+# ---- P2: media type, body length, host policy ---------------------------------------
+
+
+def test_media_type_is_parsed_not_substring_matched():
+    hub, srv = start_daemon()
+    port = srv.server_port
+    body = json.dumps({"hook_event_name": "Stop", "session_id": SID}).encode()
+    try:
+        for ct, want in (
+            ("text/plain; x=application/json", b" 415 "),
+            ("text/plain;application/json", b" 415 "),
+            ("application/jsonx", b" 415 "),
+            ("application/json", b" 204 "),
+            ("Application/JSON; charset=utf-8", b" 204 "),
+        ):
+            out = raw_http(port, "POST", "/hook", {"Host": f"127.0.0.1:{port}",
+                           "Content-Type": ct, "Content-Length": len(body)}, body)
+            assert want in out.split(b"\r\n")[0] + b" ", (ct, out[:40])
+    finally:
+        stop_daemon(hub, srv)
+
+
+def test_negative_or_bad_content_length_rejected_without_reading():
+    hub, srv = start_daemon()
+    port = srv.server_port
+    try:
+        for cl in ("-1", "-100000", "abc", "1e3"):
+            out = raw_http(port, "POST", "/hook", {"Host": f"127.0.0.1:{port}",
+                           "Content-Type": "application/json", "Content-Length": cl}, b'{"a":1}')
+            assert b" 400 " in out.split(b"\r\n")[0] + b" ", (cl, out[:40])
+        out = raw_http(port, "POST", "/hook", {"Host": f"127.0.0.1:{port}",
+                       "Content-Type": "application/json", "Content-Length": "99999"}, b"{}")
+        assert b" 413 " in out.split(b"\r\n")[0] + b" "
+    finally:
+        stop_daemon(hub, srv)
+
+
+def test_host_policy_loopback_lan_literal_and_allow_host():
+    ok = daemon.host_allowed
+    assert ok("127.0.0.1:8766", "127.0.0.1", ()) and ok("localhost", "127.0.0.1", ())
+    assert ok("[::1]:8766", "127.0.0.1", ())
+    assert not ok("198.51.100.7:8766", "127.0.0.1", ())
+    assert not ok("evil.example:8766", "127.0.0.1", ())
+    assert ok("198.51.100.7:8766", "198.51.100.7", ())
+    assert not ok("evil.example", "198.51.100.7", ())  # rebinding check stays
+    assert ok("viewer.example:8766", "198.51.100.7", ("viewer.example",))
+    assert ok("VIEWER.example", "198.51.100.7", ("viewer.example",))
+    # wildcard bind: any IP literal (rebinding needs a hostname), names only if allowed
+    assert ok("10.0.0.7:1", "0.0.0.0", ()) and not ok("evil.example", "0.0.0.0", ())
+    assert ok("viewer.example", "0.0.0.0", ("viewer.example",))
+    assert not ok("", "127.0.0.1", ())
+
+
+def test_daemon_serves_lan_literal_host_and_refuses_unknown_host():
+    hub, srv = start_daemon(bind="198.51.100.7", allow_hosts=("viewer.example",))
+    port = srv.server_port
+    try:
+        for host, want in (("198.51.100.7:8766", b" 200 "), ("viewer.example", b" 200 "), ("evil.example", b" 403 ")):
+            out = raw_http(port, "GET", "/healthz", {"Host": host})
+            assert want in out.split(b"\r\n")[0] + b" ", (host, out[:40])
+        out = raw_http(port, "POST", "/hook", {"Host": "evil.example", "Content-Type": "application/json",
+                       "Content-Length": "2"}, b"{}")
+        assert b" 404 " in out.split(b"\r\n")[0] + b" " or b" 403 " in out.split(b"\r\n")[0] + b" "
+    finally:
+        stop_daemon(hub, srv)
+
+
+# ---- P2: state machine --------------------------------------------------------------
+
+
+def test_second_parallel_tool_is_a_visible_change():
+    m = mk()
+    assert ev(m, 0, "PreToolUse", tool="Grep", tuid="a") == SID
+    assert ev(m, 1, "PreToolUse", tool="Read", tuid="b") == SID  # count went 1 -> 2
+    assert ev(m, 1.5, "PreToolUse", tool="Read", tuid="b") is None  # true duplicate: nothing new
+
+
+def test_permission_wait_resolves_when_its_own_tool_finishes():
+    m = mk()
+    ev(m, 0, "PreToolUse", tool="Edit", tuid="e")
+    ev(m, 0, "PreToolUse", tool="Bash", tuid="b")
+    ev(m, 1, "PermissionRequest", tool="Edit")
+    assert shown(m, 1) == "waiting_on_s"
+    ev(m, 5, "PostToolUse", tool="Bash", tuid="b")  # unrelated sibling finishing: still asking
+    assert shown(m, 5) == "waiting_on_s"
+    ev(m, 6, "PostToolUse", tool="Edit", tuid="e")
+    assert shown(m, 6) == "inference"
+
+
+def test_permission_for_first_tool_finishing_first_restores_tool():
+    m = mk()
+    ev(m, 0, "PreToolUse", tool="Edit", tuid="e")
+    ev(m, 0, "PreToolUse", tool="Bash", tuid="b")
+    ev(m, 1, "PermissionRequest", tool="Edit")
+    ev(m, 5, "PostToolUse", tool="Edit", tuid="e")  # approved and finished; Bash still runs
+    assert shown(m, 5) == "tool" and ag(m).tools.keys() == {"b"}
+
+
+def test_ambiguous_permission_keeps_waiting_until_all_candidates_finish():
+    m = mk()
+    ev(m, 0, "PreToolUse", tool="Edit", tuid="e1")
+    ev(m, 0, "PreToolUse", tool="Edit", tuid="e2")
+    ev(m, 1, "PermissionRequest", tool="Edit")
+    ev(m, 4, "PostToolUse", tool="Edit", tuid="e1")
+    assert shown(m, 4) == "waiting_on_s"  # the genuine sibling prompt may be e2's
+    ev(m, 5, "PostToolUse", tool="Edit", tuid="e2")
+    assert shown(m, 5) == "inference"
+
+
+def test_new_pre_does_not_dismiss_a_pending_permission():
+    m = mk()
+    ev(m, 0, "PreToolUse", tool="Edit", tuid="e")
+    ev(m, 1, "PermissionRequest", tool="Edit")
+    ev(m, 2, "PreToolUse", tool="Read", tuid="r")  # staggered sibling of a parallel batch
+    assert shown(m, 2) == "waiting_on_s"
+    ev(m, 3, "PostToolUse", tool="Read", tuid="r")
+    assert shown(m, 3) == "waiting_on_s"
+    ev(m, 4, "PostToolUse", tool="Edit", tuid="e")
+    assert shown(m, 4) == "inference"
+
+
+def test_elicitation_wait_clears_when_the_tool_completes():
+    m = mk()
+    ev(m, 0, "PreToolUse", tool="mcp__demo__ask", tuid="q")
+    ev(m, 1, "Notification", ntype="elicitation_dialog")
+    assert ag(m).wait_kind == "notification" and shown(m, 1) == "waiting_on_s"
+    ev(m, 6, "PostToolUse", tool="mcp__demo__ask", tuid="q")
+    assert shown(m, 6) == "inference"
+
+
+def test_permission_request_without_any_open_tool_clears_on_next_activity():
+    m = mk()
+    ev(m, 0, "UserPromptSubmit")
+    ev(m, 1, "PermissionRequest", tool="Bash")
+    assert shown(m, 1) == "waiting_on_s"
+    ev(m, 2, "PreToolUse", tool="Bash", tuid="x")
+    assert shown(m, 2) == "tool"  # nothing open was bound, so activity means it was answered
+
+
+def test_matched_completion_remembers_the_tool_id():
+    m = mk()
+    ev(m, 0, "PreToolUse", tool="Bash", tuid="t1")
+    ev(m, 5, "PostToolUse", tool="Bash", tuid="t1")
+    assert shown(m, 5) == "inference"
+    assert ev(m, 700, "PreToolUse", tool="Bash", tuid="t1") is None  # delayed duplicate Pre
+    assert not ag(m).tools and shown(m, 800) == "inference"
+
+
+def test_nonfinite_timestamps_are_replaced_by_receipt_time():
+    m = mk()
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        sid = f"s-{bad}"
+        m.apply({"ev": "UserPromptSubmit", "sid": sid, "ts": bad}, now=T0)
+        s = m.sessions[sid]
+        assert math.isfinite(s.created) and s.created == T0
+        json.dumps(m.session_view(sid, T0 + 1), allow_nan=False)
+        assert m.expire(T0 + 10) == []
+    assert "ts" not in reduce({"hook_event_name": "Stop", "session_id": "s", "ts": float("nan")})
+    assert "dur" not in reduce({"hook_event_name": "PostToolUse", "session_id": "s",
+                                "duration_ms": float("inf")})
+    assert "dur" not in hook.reduce({"hook_event_name": "PostToolUse", "session_id": "s",
+                                     "duration_ms": float("nan")}, 1.0)
+
+
+def test_long_call_spans_come_from_individual_calls():
+    m = mk()  # long_tool = 60
+    # five overlapping 20 s calls make a 100 s continuous tool state but no long call
+    for i in range(5):
+        ev(m, i * 20, "PreToolUse", tool="Read", tuid=f"s{i}")
+        ev(m, i * 20 + 40, "PostToolUse", tool="Read", tuid=f"s{i}")
+    ev(m, 140, "PostToolBatch")
+    v = m.agent_view(m.sessions[SID], ag(m), T0 + 150, 1800)
+    assert v["long"] == []
+    # one real 100 s call: hatch starts at +60 s of that call, even when clipped by the window
+    ev(m, 200, "PreToolUse", tool="Bash", tuid="big")
+    ev(m, 300, "PostToolUse", tool="Bash", tuid="big")
+    v = m.agent_view(m.sessions[SID], ag(m), T0 + 310, 1800)
+    assert v["long"] == [[T0 + 260, T0 + 300]]
+    v = m.agent_view(m.sessions[SID], ag(m), T0 + 310, 30)  # window starts at +280: clipped
+    assert v["long"] == [[T0 + 280, T0 + 300]]
+    # open call: its start is reported so the page can extend the hatch to now
+    ev(m, 400, "PreToolUse", tool="Bash", tuid="open")
+    v = m.agent_view(m.sessions[SID], ag(m), T0 + 500, 1800)
+    assert v["opened"] == [T0 + 400] and v["long"][-1] == [T0 + 260, T0 + 300]
+
+
+def test_orphaned_long_call_closed_by_stop_still_counts_as_long():
+    m = mk()
+    ev(m, 0, "PreToolUse", tool="Bash", tuid="x")
+    ev(m, 100, "Stop")
+    v = m.agent_view(m.sessions[SID], ag(m), T0 + 110, 1800)
+    assert v["long"] == [[T0 + 60, T0 + 100]] and v["opened"] == []
+
+
+# ---- P2: daemon ---------------------------------------------------------------------
+
+
+def test_record_carries_the_effective_timestamp_and_replays_in_order(tmp_path):
+    rec = tmp_path / "rec.jsonl"
+    hub = daemon.Hub(Config(), str(rec))
+    assert hub.ingest({"hook_event_name": "UserPromptSubmit", "session_id": SID})  # no ts
+    assert hub.ingest({"hook_event_name": "Stop", "session_id": SID, "ts": time.time() + 3})
+    assert hub.ingest({"hook_event_name": "Stop", "session_id": SID, "ts": float("nan")})
+    hub.rec.close()
+    lines = [json.loads(x) for x in rec.read_text().splitlines()]
+    assert all(math.isfinite(x["ts"]) for x in lines)
+    evs = replay.load(str(rec))
+    assert max(e["t"] for e in evs) < 60
+
+
+def test_pump_flushes_final_membership_only():
+    hub = daemon.Hub(Config())
+    got = []
+    hub._publish = lambda kind, data: got.append((kind, data.get("sid") or data["session"]["sid"]))
+    hub.ingest({"hook_event_name": "UserPromptSubmit", "session_id": SID})
+    hub.ingest({"hook_event_name": "SessionEnd", "session_id": SID})
+    hub.ingest({"hook_event_name": "UserPromptSubmit", "session_id": SID})  # recreated, same batch
+    hub.flush(time.time())
+    assert got == [("session", SID)]  # no trailing "gone" for a live session
+    got.clear()
+    hub.ingest({"hook_event_name": "SessionEnd", "session_id": SID})
+    hub.ingest({"hook_event_name": "UserPromptSubmit", "session_id": "other"})
+    hub.ingest({"hook_event_name": "SessionEnd", "session_id": "other"})
+    hub.flush(time.time())
+    assert sorted(got) == [("gone", "other"), ("gone", SID)]
+
+
+def test_evicted_sse_stream_is_closed_so_the_browser_reconnects(monkeypatch):
+    monkeypatch.setattr(daemon, "SUB_MAX", 3)
+    hub, srv = start_daemon()
+    port = srv.server_port
+    try:
+        s = socket.create_connection(("127.0.0.1", port), timeout=5)
+        s.sendall(f"GET /events HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+        time.sleep(0.3)
+        assert len(hub.subs) == 1
+        for i in range(10):  # reader sleeps while a burst overflows its queue
+            hub._publish("session", {"now": 1, "session": {"sid": f"x{i}"}})
+        assert len(hub.subs) == 0
+        s.settimeout(5)
+        t0 = time.time()
+        while True:  # the server must hang up; keepalives forever would fail this
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            assert time.time() - t0 < 5
+        s.close()
+    finally:
+        stop_daemon(hub, srv)
+
+
+# ---- P2: hook command ---------------------------------------------------------------
+
+
+def test_settings_fragment_quotes_paths_and_uses_the_generating_interpreter(tmp_path):
+    odd = tmp_path / "dir with space" / "it's"
+    odd.mkdir(parents=True)
+    hp = odd / "hook.py"
+    hp.write_text(HOOK.read_text())
+    frag = live_cli.settings_fragment(str(hp))
+    cmd = frag["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    assert shlex.split(cmd) == [sys.executable, str(hp)]
+    p = subprocess.run(cmd, shell=True, input=json.dumps(fat_payload()).encode(), capture_output=True,
+                       env={"TIX_LIVE_URL": f"http://127.0.0.1:{free_port()}/hook", "PATH": "/nonexistent"},
+                       timeout=10)
+    assert p.returncode == 0 and p.stdout == b"" and p.stderr == b""
+
+
+# ---- P3: replay speed ---------------------------------------------------------------
+
+
+def test_replay_speed_must_be_finite_and_positive():
+    import pytest
+
+    from tix import cli
+
+    for bad in ("0", "-1", "nan", "inf", "abc"):
+        with pytest.raises(SystemExit) as e:
+            cli.main(["live", "replay", str(ROOT / "live_sample.jsonl"), "--speed", bad])
+        assert e.value.code == 2
+    with pytest.raises(ValueError):
+        replay.run(str(ROOT / "live_sample.jsonl"), "http://127.0.0.1:1/hook", 0.0)

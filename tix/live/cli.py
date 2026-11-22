@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import argparse
 import json
+import math
+import shlex
 import sys
 from pathlib import Path
 
@@ -15,7 +18,9 @@ EVENTS = [
 
 
 def settings_fragment(hook_path: str = str(HOOK)) -> dict:
-    cmd = {"type": "command", "command": f"python3 {hook_path}", "timeout": 2}
+    # the interpreter that generated the fragment (not a bare python3 on the session's PATH);
+    # hook.py itself imports nothing from tix, so any Python 3 can start it
+    cmd = {"type": "command", "command": shlex.join([sys.executable, str(hook_path)]), "timeout": 2}
     return {"hooks": {ev: [{"hooks": [dict(cmd)]}] for ev in EVENTS}}
 
 
@@ -29,7 +34,17 @@ def _daemon(a):
         idle_after=a.idle_after,
         expire_after=a.expire_after,
     )
-    daemon.serve(a.host, a.port, cfg, a.record)
+    daemon.serve(a.host, a.port, cfg, a.record, tuple(a.allow_host))
+
+
+def _pos_float(v: str) -> float:
+    try:
+        x = float(v)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {v!r}") from None
+    if not math.isfinite(x) or x <= 0:
+        raise argparse.ArgumentTypeError("must be finite and greater than 0")
+    return x
 
 
 def _hook(a):
@@ -54,6 +69,9 @@ def add(s) -> None:
     d = sub.add_parser("daemon", help="HTTP ingest + SSE + the page (stdlib only)")
     d.add_argument("--host", default="127.0.0.1")
     d.add_argument("--port", type=int, default=8766)
+    d.add_argument("--allow-host", action="append", default=[], metavar="NAME",
+                   help="also accept this Host header name (repeatable); a non-loopback --host "
+                   "is accepted by its own literal. No authentication either way.")
     d.add_argument("--long-tool", type=float, default=60.0, help="seconds before long_tool")
     d.add_argument("--very-long-tool", type=float, default=600.0)
     d.add_argument("--idle-after", type=float, default=90.0, help="Stop-wait shown as idle after")
@@ -65,7 +83,7 @@ def add(s) -> None:
     h.set_defaults(f=_hook)
     r = sub.add_parser("replay", help="feed a JSONL into a running daemon")
     r.add_argument("file")
-    r.add_argument("--speed", type=float, default=1.0)
+    r.add_argument("--speed", type=_pos_float, default=1.0)
     r.add_argument("--host", default="127.0.0.1")
     r.add_argument("--port", type=int, default=8766)
     r.add_argument("--loop", action="store_true")
