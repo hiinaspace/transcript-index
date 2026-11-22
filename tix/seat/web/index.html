@@ -56,7 +56,7 @@ aside h2 { padding: 10px 12px 6px; position: sticky; top: 0; background: var(--p
 #turnlist li button:hover { background: var(--panel2); }
 #turnlist li.sel button { background: var(--panel2); border-color: var(--line); }
 #turnlist .l1 { display: flex; gap: 6px; align-items: baseline; }
-#turnlist .l2 { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: 14px; }
+#turnlist .l2 { max-width: 100%; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-left: 14px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
 .dot.waiting { background: var(--new-line); animation: pulse 1.4s ease-in-out infinite; }
 .dot.answered { background: var(--assistant); }
@@ -70,7 +70,8 @@ main { padding: 0 20px 80px; }
 .head .row { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
 .head .title { font-size: 16px; font-weight: 600; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
-.chip { background: var(--panel2); border-radius: 4px; padding: 0 6px; font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.chip { background: var(--panel2); border-radius: 4px; padding: 0 6px; font-family: var(--mono); font-size: 12px; color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kind { font-family: var(--mono); font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; text-transform: none; letter-spacing: 0; font-weight: 400; }
 .bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; margin-top: 8px; background: var(--panel2); }
 .bar i { display: block; height: 100%; }
 .bar .s { background: var(--muted); } .bar .t { background: var(--tool); } .bar .m { background: var(--user); }
@@ -89,6 +90,7 @@ details.tool { border-top: 1px solid var(--line); padding: 4px 0; }
 details.tool > summary { cursor: pointer; display: flex; gap: 10px; align-items: baseline; }
 details.tool > summary > .muted { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 details.tool .desc { white-space: pre-wrap; color: var(--muted); margin: 6px 0; }
+div.pt { overflow-x: auto; }
 table.params { border-collapse: collapse; width: 100%; margin-top: 4px; }
 table.params td { padding: 3px 8px 3px 0; vertical-align: top; border-top: 1px solid var(--line); }
 table.params td:first-child { font-family: var(--mono); white-space: nowrap; }
@@ -97,12 +99,14 @@ table.params td:first-child { font-family: var(--mono); white-space: nowrap; }
 .msgs h2 { margin: 18px 0 8px; }
 .msg { border-left: 3px solid var(--line); background: var(--panel); border-radius: 0 6px 6px 0; padding: 6px 12px 8px; margin-bottom: 8px; }
 .msg.user { border-left-color: var(--user); } .msg.assistant { border-left-color: var(--assistant); } .msg.tool { border-left-color: var(--tool); }
+.msg.developer, .msg.system, .msg.item { border-left-color: var(--muted); } .msg.reasoning { border-left-color: var(--muted); border-left-style: dotted; }
+.msg.reasoning pre { color: var(--muted); font-style: italic; }
 .msg.new, .part.new { background: var(--new-bg); border-left-color: var(--new-line); }
 .msg .role { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; font-weight: 700; display: flex; gap: 8px; align-items: center; }
-.msg.user .role { color: var(--user); } .msg.assistant .role { color: var(--assistant); } .msg.tool .role { color: var(--tool); }
+.msg.user .role { color: var(--user); } .msg.assistant .role { color: var(--assistant); } .msg.tool .role { color: var(--tool); } .msg.developer .role, .msg.system .role, .msg.item .role, .msg.reasoning .role { color: var(--muted); }
 .newtag { color: var(--new-line); font-size: 10px; border: 1px solid var(--new-line); border-radius: 3px; padding: 0 4px; }
 .call { margin: 6px 0 2px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); }
-.call .ch { padding: 4px 10px; font-family: var(--mono); display: flex; gap: 8px; align-items: baseline; }
+.call .ch { padding: 4px 10px; font-family: var(--mono); display: flex; gap: 4px 8px; align-items: baseline; flex-wrap: wrap; overflow-wrap: anywhere; }
 .call .ch b { color: var(--tool); }
 .call .args { padding: 0 10px 8px; }
 .part { border-top: 1px dashed var(--line); padding: 5px 10px 8px; }
@@ -113,7 +117,7 @@ table.params td:first-child { font-family: var(--mono); white-space: nowrap; }
 .extra { font-size: 12px; color: var(--muted); margin-top: 4px; }
 #raw { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
 
-section.composer { border-left: 1px solid var(--line); background: var(--panel); padding: 0 16px 24px; }
+section.composer { border-left: 1px solid var(--line); background: var(--panel); padding: 0 16px 0; }
 section.composer .ch2 { position: sticky; top: 0; background: var(--panel); padding: 12px 0 8px; z-index: 1; display: flex; align-items: center; gap: 8px; }
 .field { margin: 10px 0; }
 .field > label, .lbl { display: block; font-size: 12px; color: var(--muted); margin-bottom: 3px; }
@@ -131,7 +135,38 @@ section.composer .ch2 { position: sticky; top: 0; background: var(--panel); padd
 .sendrow { display: flex; gap: 12px; align-items: center; margin-top: 14px; flex-wrap: wrap; position: sticky; bottom: 0; background: var(--panel); padding: 10px 0; border-top: 1px solid var(--line); }
 .sendrow label { font-size: 12px; color: var(--muted); }
 .given { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; margin: 10px 0; }
+#conv { margin: 0 12px 8px; width: calc(100% - 24px); }
+#conv[hidden] { display: none; }
+.ctag { color: var(--muted); font-size: 11px; font-family: var(--mono); }
+.sysp { border-top: 1px solid var(--line); padding-top: 6px; margin-top: 6px; }
+.sysp:first-child { border-top: 0; margin-top: 0; padding-top: 0; }
+.sysp .lab { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+#hsplit { display: none; }
 .waiting-line { display: flex; gap: 8px; align-items: center; color: var(--muted); margin: 14px 0; }
+
+@media (max-width: 1099px) {
+  #app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) 12px var(--ch, 44vh); }
+  aside { border-right: 0; border-bottom: 1px solid var(--line); overflow: hidden; display: flex; flex-wrap: wrap; align-items: center; }
+  aside h2 { display: none; }
+  #turnlist { display: flex; overflow-x: auto; padding: 4px 8px; flex: 1; min-width: 0; }
+  #turnlist li { flex: none; max-width: 190px; }
+  #turnlist li button { width: auto; margin: 0; }
+  #conv { margin: 4px 8px; width: auto; max-width: 45%; }
+  #conn { flex-basis: 100%; padding: 2px 8px; }
+  main { padding: 0 12px 24px; }
+  .head { position: static; }
+  #hsplit { display: block; background: var(--panel2); border-top: 1px solid var(--line); cursor: row-resize; touch-action: none; position: relative; }
+  #hsplit::after { content: ""; position: absolute; left: 50%; top: 4px; width: 48px; margin-left: -24px; border-top: 3px solid var(--muted); border-radius: 2px; }
+  #hsplit:focus-visible { outline: 2px solid var(--accent); }
+  section.composer { border-left: 0; padding: 0 12px 0; }
+  .sendrow { gap: 8px 10px; }
+}
+@media (max-width: 640px) {
+  .head .title { font-size: 15px; }
+  .seg { margin-left: 0; }
+  .legend { gap: 4px 10px; }
+  .chiprow { gap: 4px; }
+}
 </style>
 </head>
 <body>
@@ -147,10 +182,12 @@ section.composer .ch2 { position: sticky; top: 0; background: var(--panel); padd
 <div id="app" hidden>
   <aside>
     <h2>Turns</h2>
+    <select id="conv" aria-label="thread filter" hidden></select>
     <ol id="turnlist"></ol>
     <div id="conn" hidden>server not reachable, retrying</div>
   </aside>
   <main id="main"></main>
+  <div id="hsplit" role="separator" aria-orientation="horizontal" aria-label="resize reply panel" tabindex="0"></div>
   <section class="composer" id="composer"></section>
 </div>
 
@@ -174,7 +211,7 @@ const fmtT = (t) => new Date(t * 1000).toLocaleTimeString([], { hour12: false })
 const tryJSON = (s) => { try { return [true, JSON.parse(s)]; } catch { return [false, null]; } };
 const pretty = (v) => JSON.stringify(v, null, 2);
 
-const S = { info: null, version: -1, turns: [], sel: null, follow: true, detail: new Map(), raw: false, drafts: new Map(), boot: "" };
+const S = { conv: "", info: null, version: -1, turns: [], sel: null, follow: true, detail: new Map(), raw: false, drafts: new Map(), boot: "" };
 
 // ---- drafts survive reloads (per server run), never lost on re-render
 function saveDrafts() {
@@ -249,14 +286,24 @@ async function select(id, user) {
 }
 function renderTimeline() {
   const ol = $("#turnlist");
-  ol.replaceChildren(...S.turns.map((t) => h("li", { class: t.id === S.sel ? "sel" : "" },
+  const convs = [...new Map(S.turns.map((t) => [t.conv, t.conv_label])).entries()];
+  const sel = $("#conv");
+  sel.hidden = convs.length < 2;
+  if (convs.length >= 2) {
+    sel.replaceChildren(h("option", { value: "" }, "all threads"), ...convs.map(([k, l], i) =>
+      h("option", { value: k, selected: S.conv === k }, `thread ${i + 1}${l ? " " + l : ""}`)));
+    sel.value = S.conv;
+  } else S.conv = "";
+  const idx = new Map(convs.map(([k], i) => [k, i + 1]));
+  ol.replaceChildren(...S.turns.filter((t) => !S.conv || t.conv === S.conv).map((t) => h("li", { class: t.id === S.sel ? "sel" : "" },
     h("button", { onclick: () => select(t.id, true), title: `${t.n_messages} messages, about ${t.approx_tokens} tokens` },
       h("div", { class: "l1" }, h("span", { class: "dot " + t.state }), h("b", {}, "#" + t.id),
-        h("span", { class: "muted" }, fmtT(t.created))),
+        h("span", { class: "muted" }, fmtT(t.created)), convs.length > 1 && h("span", { class: "ctag" }, "T" + idx.get(t.conv))),
       h("div", { class: "l2" }, t.state === "waiting" ? "waiting for you" : t.state === "abandoned" ? "harness hung up"
         : "replied: " + t.reply)))));
 }
 
+function setKids(el, ...kids) { el.replaceChildren(...kids.flat().filter((k) => k != null && k !== false)); }
 function schemaType(s) {
   if (!s) return "any";
   let t = s.type;
@@ -266,6 +313,11 @@ function schemaType(s) {
   return t || "any";
 }
 function renderTool(tl) {
+  if (tl.kind !== "function" && tl.kind !== "custom") {
+    return h("details", { class: "tool" },
+      h("summary", {}, h("code", {}, tl.label), h("span", { class: "kind" }, tl.kind), h("span", { class: "muted" }, tl.kind === "namespace" ? "group: its tools follow" : "not callable from here")),
+      h("div", { class: "clip mono" }, h("pre", {}, pretty(tl.raw || tl))));
+  }
   const props = (tl.parameters && tl.parameters.properties) || {};
   const req = new Set((tl.parameters && tl.parameters.required) || []);
   const rows = Object.entries(props).map(([k, v]) => h("tr", {},
@@ -273,13 +325,15 @@ function renderTool(tl) {
     h("td", {}, h("span", { class: "muted" }, schemaType(v) + (v.enum ? " " + v.enum.join(" | ") : "")),
       v.description && h("div", {}, v.description))));
   return h("details", { class: "tool" },
-    h("summary", {}, h("code", {}, tl.name), h("span", { class: "muted" }, (tl.description || "").split("\n")[0])),
+    h("summary", {}, h("code", {}, tl.label), tl.kind === "custom" && h("span", { class: "kind" }, "freeform"), h("span", { class: "muted" }, (tl.description || "").split("\n")[0])),
     tl.description && h("div", { class: "desc" }, tl.description),
-    rows.length ? h("table", { class: "params" }, h("tbody", {}, rows)) : h("div", { class: "muted" }, "no parameters"));
+    tl.kind === "custom" ? h("div", {}, h("div", { class: "lbl" }, "freeform input, format: " + (tl.format ? (tl.format.type + (tl.format.syntax ? " " + tl.format.syntax : "")) : "text")),
+      tl.format && tl.format.definition && h("div", { class: "clip mono" }, h("pre", {}, tl.format.definition)))
+    : rows.length ? h("div", { class: "pt" }, h("table", { class: "params" }, h("tbody", {}, rows))) : h("div", { class: "muted" }, "no parameters"));
 }
 function renderMsgs(t) {
   const req = t.request, msgs = req.messages, nf = t.new_from;
-  const first = t.id === 1;
+  const first = t.prev_id == null;
   const results = new Map();
   msgs.forEach((m, i) => { if (m.role === "tool" && m.tool_call_id) results.set(m.tool_call_id, i); });
   const used = new Set();
@@ -288,25 +342,29 @@ function renderMsgs(t) {
   msgs.forEach((m, i) => {
     if (i === nf && !first && i < msgs.length) {
       out.push(h("div", { class: "divider", id: "newmark" },
-        t.prefix_changed ? `history changed: earlier messages differ from turn #${t.id - 1}, new from here`
-          : `new since turn #${t.id - 1}`));
+        t.prefix_changed ? `history changed: earlier messages differ from turn #${t.prev_id}, new from here`
+          : `new since turn #${t.prev_id}`));
     }
     if (used.has(i)) return;
     const kids = [h("div", { class: "role" }, m.role + (m.name ? " " + m.name : ""),
+      m.kind && m.kind !== "message" && m.role !== "tool" && h("span", { class: "kind" }, m.kind),
       isNew(i) && h("span", { class: "newtag" }, "new"))];
-    if (m.text) kids.push(m.role === "tool" ? h("div", { class: "clip mono" }, h("pre", {}, m.text)) : h("pre", {}, m.text));
+    if (m.text) kids.push(m.role === "tool" || m.role === "item" || m.text.length > 1500 ? h("div", { class: "clip mono" }, h("pre", {}, m.text)) : h("pre", {}, m.text));
     if (m.extra) kids.push(h("div", { class: "extra" }, "extra fields: " + Object.keys(m.extra).join(", ")));
     for (const c of m.tool_calls || []) {
       const ri = results.get(c.id);
-      const [ok, val] = tryJSON(c.arguments);
+      const custom = c.kind === "custom";
+      const [ok0, val] = tryJSON(c.arguments);
+      const ok = ok0 || custom;
       if (ri != null) used.add(ri);
       const r = ri != null ? msgs[ri] : null;
       kids.push(h("div", { class: "call" },
-        h("div", { class: "ch" }, h("b", {}, c.name), h("span", { class: "muted" }, c.id),
+        h("div", { class: "ch" }, h("b", {}, c.namespace ? c.namespace + "." + c.name : c.name), custom && h("span", { class: "kind" }, "freeform"), h("span", { class: "muted" }, c.id),
           !ok && h("span", { class: "bad", style: "outline-offset:0;padding:0 4px" }, "arguments are not valid JSON")),
-        h("div", { class: "args" }, h("pre", {}, ok ? pretty(val) : c.arguments)),
+        h("div", { class: "args" }, custom ? h("div", { class: "clip mono" }, h("pre", {}, c.arguments)) : h("pre", {}, ok ? pretty(val) : c.arguments)),
         r ? h("div", { class: "part" + (isNew(ri) ? " new" : "") },
           h("div", { class: "lab" }, "result", isNew(ri) && h("span", { class: "newtag" }, "new"),
+            r.kind && h("span", { class: "kind" }, r.kind),
             h("span", { class: "muted", style: "text-transform:none;letter-spacing:0" }, r.text.length + " chars")),
           h("div", { class: "clip mono" }, h("pre", {}, r.text)))
           : h("div", { class: "part muted" }, "no result in this request")));
@@ -319,7 +377,7 @@ function renderMain(t, scroll) {
   const req = t.request, sz = t.sizes;
   const tot = Math.max(1, sz.system_chars + sz.tools_chars + sz.messages_chars);
   const w = (n) => `width:${(100 * n / tot).toFixed(2)}%`;
-  const params = Object.entries(req.params).map(([k, v]) => h("span", { class: "chip" }, k + "=" + (typeof v === "object" ? JSON.stringify(v) : v)));
+  const params = Object.entries(req.params).map(([k, v]) => { const full = k + "=" + (typeof v === "object" ? JSON.stringify(v) : v); return h("span", { class: "chip", title: full }, full); });
   const head = h("div", { class: "head" },
     h("div", { class: "row" }, h("span", { class: "title" }, "Turn #" + t.id), h("span", { class: "muted" }, fmtT(t.created)),
       h("span", { class: "muted" }, `model "${req.model}", ${req.wire}`),
@@ -342,13 +400,13 @@ function renderMain(t, scroll) {
       h("h2", { style: "margin:14px 0 4px" }, "Body, exactly as received"), h("div", { id: "raw" }, h("pre", {}, ok ? pretty(val) : req.raw)));
   } else {
     body = h("div", {},
-      h("details", { class: "blk" }, h("summary", {}, "System prompt", h("span", { class: "muted" }, fmtN(sz.system_chars) + " chars")),
-        h("div", { class: "body" }, h("pre", {}, req.system || "(none)"))),
-      h("details", { class: "blk" }, h("summary", {}, `Tools (${req.tools.length})`, h("span", { class: "mono muted" }, req.tools.map((x) => x.name).join(" · "))),
+      h("details", { class: "blk" }, h("summary", {}, "System prompt", h("span", { class: "muted" }, fmtN(sz.system_chars) + " chars" + ((req.system_parts || []).length > 1 ? `, ${req.system_parts.length} parts` : ""))),
+        h("div", { class: "body" }, (req.system_parts || []).length ? req.system_parts.map((p) => h("div", { class: "sysp" }, h("div", { class: "lab" }, p.role + " · " + fmtN(p.text.length) + " chars"), h("pre", {}, p.text))) : h("pre", {}, req.system || "(none)"))),
+      h("details", { class: "blk" }, h("summary", {}, `Tools (${req.tools.length})`, h("span", { class: "mono muted" }, req.tools.map((x) => x.label).join(" · "))),
         h("div", { class: "body" }, req.tools.length ? req.tools.map(renderTool) : "no tools in this request")),
       h("div", { class: "msgs" }, h("h2", {}, `Messages (${req.messages.length})`), renderMsgs(t)));
   }
-  $("#main").replaceChildren(head, body);
+  setKids($("#main"), head, body);
   if (scroll) {
     const m = $("#newmark");
     if (m && !S.raw) m.scrollIntoView({ block: "center" }); else $("#main").scrollTop = 0;
@@ -356,7 +414,8 @@ function renderMain(t, scroll) {
 }
 
 // ---- composer
-function toolsOf(t) { return t.request.tools; }
+function toolsOf(t) { return t.request.tools.filter((x) => (x.kind === "function" || x.kind === "custom") && x.callable !== false); }
+const PATCH_TEMPLATE = "*** Begin Patch\n*** Add File: hello.txt\n+hello from the seat\n*** End Patch\n";
 function skeleton(s) {
   const ty = schemaType(s);
   if (ty === "object") return Object.fromEntries(Object.entries(s.properties || {}).map(([k, v]) => [k, skeleton(v)]));
@@ -365,8 +424,9 @@ function skeleton(s) {
   return null;
 }
 function addCall(d, tl) {
-  const c = { id: ++d.seq, tool: tl ? tl.name : "", custom: !tl, mode: tl ? "form" : "raw", vals: {}, raw: "{}" };
-  if (tl) for (const [k, v] of Object.entries((tl.parameters && tl.parameters.properties) || {})) {
+  const free = tl && tl.kind === "custom";
+  const c = { id: ++d.seq, tool: tl ? tl.label : "", custom: !tl, mode: free ? "free" : tl ? "form" : "raw", vals: {}, raw: free ? (/patch/i.test(tl.name) ? PATCH_TEMPLATE : "") : "{}" };
+  if (tl && !free) for (const [k, v] of Object.entries((tl.parameters && tl.parameters.properties) || {})) {
     const ty = schemaType(v);
     if (ty === "array" || ty === "object") c.vals[k] = pretty(skeleton(v));
     else c.vals[k] = "";
@@ -401,7 +461,7 @@ function field(c, k, sc, req, save) {
     ctl = h("input", { type: "number", step: ty === "integer" ? "1" : "any", value: c.vals[k], oninput: (e) => set(e.target.value) });
   } else if (ty === "array" || ty === "object" || ty === "any") {
     ctl = h("textarea", { value: c.vals[k], spellcheck: "false", oninput: (e) => { set(e.target.value); e.target.classList.toggle("bad", !tryJSON(e.target.value)[0] && e.target.value.trim() !== ""); } });
-  } else if (/content|command|text|script|body/i.test(k)) {
+  } else if (/content|command|cmd|text|script|body|input/i.test(k)) {
     ctl = h("textarea", { value: c.vals[k], spellcheck: "false", oninput: (e) => set(e.target.value) });
   } else {
     ctl = h("input", { type: "text", value: c.vals[k], spellcheck: "false", autocomplete: "off", oninput: (e) => set(e.target.value) });
@@ -414,10 +474,11 @@ function renderComposer(t) {
   const waiting = t.state === "waiting";
   if (!waiting) {
     const r = t.reply, wt = S.turns.filter((x) => x.state === "waiting");
-    host.replaceChildren(h("div", { class: "ch2" }, h("h2", {}, t.state === "abandoned" ? "Abandoned" : "Reply you gave")),
+    setKids(host, h("div", { class: "ch2" }, h("h2", {}, t.state === "abandoned" ? "Abandoned" : "Reply you gave")),
       t.state === "abandoned" && h("div", { class: "muted" }, "The harness hung up before an answer arrived."),
       r && h("div", { class: "given" },
         r.error ? h("div", {}, `HTTP ${r.error.status}: ${r.error.message}`) : [
+          r.reasoning && h("pre", { class: "muted" }, "reasoning: " + r.reasoning),
           r.text ? h("pre", {}, r.text) : h("span", { class: "muted" }, "(no text)"),
           ...r.tool_calls.map((c) => h("div", { class: "call" }, h("div", { class: "ch" }, h("b", {}, c.name)),
             h("div", { class: "args" }, h("pre", {}, typeof c.arguments === "string" ? c.arguments : pretty(c.arguments))))),
@@ -427,12 +488,13 @@ function renderComposer(t) {
     return;
   }
   const d = draftFor(t.id), tools = toolsOf(t);
-  const toolBy = (n) => tools.find((x) => x.name === n);
+  const toolBy = (n) => tools.find((x) => x.label === n);
+  const responses = t.request.wire === "openai-responses";
   const save = () => saveDrafts();
   const rerender = () => { saveDrafts(); renderComposer(t); };
   const err = h("div", { class: "warn", id: "senderr" });
-  const find = (re) => tools.find((x) => re.test(x.name));
-  const rd = find(/^read/i), sh = find(/^(bash|shell|exec|run)/i);
+  const find = (re) => tools.find((x) => x.kind === "function" && re.test(x.name));
+  const rd = find(/^read/i), sh = find(/^(bash|shell|exec|run)/i), pt = tools.find((x) => x.kind === "custom" && /patch/i.test(x.name));
   const callsEl = h("div", {}, d.calls.map((c) => {
     const tl = toolBy(c.tool);
     const toRaw = () => { const { out } = buildArgs(c, tl); c.raw = pretty(out); c.mode = "raw"; rerender(); };
@@ -449,10 +511,12 @@ function renderComposer(t) {
       h("div", { class: "cch" },
         c.custom ? h("input", { type: "text", value: c.tool, placeholder: "tool name", oninput: (e) => { c.tool = e.target.value; save(); } })
           : h("span", { class: "nm" }, c.tool),
-        !c.custom && h("button", { onclick: c.mode === "form" ? toRaw : toForm }, c.mode === "form" ? "Raw JSON" : "Form"),
+        !c.custom && c.mode !== "free" && h("button", { onclick: c.mode === "form" ? toRaw : toForm }, c.mode === "form" ? "Raw JSON" : "Form"),
         h("button", { "aria-label": "remove tool call", onclick: () => { d.calls = d.calls.filter((x) => x !== c); rerender(); } }, "Remove")),
       h("div", { class: "cb" },
-        c.mode === "form" ? (Object.keys(props).length ? Object.entries(props).map(([k, sc]) => field(c, k, sc, req.has(k), save)) : h("div", { class: "muted" }, "no parameters"))
+        c.mode === "free" ? [h("div", { class: "lbl" }, "freeform input, sent as is" + (tl.format && tl.format.syntax ? " (" + tl.format.syntax + " grammar)" : "")),
+            h("textarea", { value: c.raw, spellcheck: "false", style: "min-height:9em", oninput: (e) => { c.raw = e.target.value; save(); } })]
+        : c.mode === "form" ? (Object.keys(props).length ? Object.entries(props).map(([k, sc]) => field(c, k, sc, req.has(k), save)) : h("div", { class: "muted" }, "no parameters"))
           : [h("div", { class: "lbl" }, "arguments, sent exactly as typed"),
              h("textarea", { value: c.raw, spellcheck: "false", oninput: (e) => { c.raw = e.target.value; save(); const ok = tryJSON(e.target.value)[0]; e.target.classList.toggle("bad", !ok); e.target.nextSibling.hidden = ok; } }),
              h("div", { class: "warn", hidden: tryJSON(c.raw)[0] }, "not valid JSON; the harness will receive it as is")],
@@ -465,12 +529,13 @@ function renderComposer(t) {
     for (const c of d.calls) {
       const tl = toolBy(c.tool);
       if (!c.tool.trim()) { err.textContent = "a tool call has no name"; return; }
-      if (c.mode === "raw") calls.push({ name: c.tool, arguments: c.raw });
-      else { const { out, errs } = buildArgs(c, tl); if (errs.length) { err.textContent = `${c.tool}: ${errs.join(", ")} is not valid JSON`; return; } calls.push({ name: c.tool, arguments: out }); }
+      const id = tl ? { name: tl.name, kind: tl.kind, ...(tl.namespace ? { namespace: tl.namespace } : {}) } : { name: c.tool };
+      if (c.mode === "raw" || c.mode === "free") calls.push({ ...id, arguments: c.raw });
+      else { const { out, errs } = buildArgs(c, tl); if (errs.length) { err.textContent = `${c.tool}: ${errs.join(", ")} is not valid JSON`; return; } calls.push({ ...id, arguments: out }); }
     }
     const f = d.finish;
     const body = f.startsWith("http") ? { error: { status: Number(f.slice(4)), message: "seat: error injected by the human" }, delay_ms: 0 }
-      : { text: d.text, tool_calls: calls, finish_reason: f === "auto" ? null : f, delay_ms: Number(d.speed) };
+      : { text: d.text, reasoning: responses ? (d.reasoning || "") : "", tool_calls: calls, finish_reason: f === "auto" ? null : f, delay_ms: Number(d.speed) };
     btn.disabled = true;
     try {
       await api(`/api/turn/${t.id}/reply`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -478,20 +543,24 @@ function renderComposer(t) {
     } catch (e) { err.textContent = "send failed: " + e.message; btn.disabled = false; }
   };
   const sendBtn = h("button", { class: "primary", onclick: (e) => send(e.target) }, "Send");
-  const refreshBtn = () => { sendBtn.textContent = !d.text && !d.calls.length && !d.finish.startsWith("http") ? "Send empty reply" : "Send"; };
+  const refreshBtn = () => { sendBtn.textContent = !d.text && !d.reasoning && !d.calls.length && !d.finish.startsWith("http") ? "Send empty reply" : "Send"; };
   refreshBtn();
   const ta = h("textarea", { value: d.text, id: "txt", placeholder: "What the model says", oninput: (e) => { d.text = e.target.value; save(); refreshBtn(); } });
-  host.replaceChildren(
+  setKids(host, 
     h("div", { class: "ch2" }, h("span", { class: "dot waiting" }), h("h2", {}, `Reply as the model, turn #${t.id}`)),
+    responses && d.reasoning != null && h("div", { class: "field" }, h("label", { for: "rsn" }, "Reasoning summary (a reasoning item before the reply)"),
+      h("textarea", { id: "rsn", value: d.reasoning, oninput: (e) => { d.reasoning = e.target.value; save(); } })),
     h("div", { class: "field" }, h("label", { for: "txt" }, "Text"), ta),
     callsEl,
     h("div", { class: "chiprow" },
       h("select", { "aria-label": "add tool call", onchange: (e) => {
         const v = e.target.value; if (!v) return;
         addCall(d, v === "__custom" ? null : toolBy(v)); rerender();
-      } }, h("option", { value: "" }, "Add tool call"), tools.map((x) => h("option", { value: x.name }, x.name)), h("option", { value: "__custom" }, "other, type a name")),
+      } }, h("option", { value: "" }, "Add tool call"), tools.map((x) => h("option", { value: x.label }, x.label)), h("option", { value: "__custom" }, "other, type a name")),
       rd && h("button", { onclick: () => { addCall(d, rd); rerender(); } }, "read file"),
-      sh && h("button", { onclick: () => { addCall(d, sh); rerender(); } }, "run bash"),
+      pt && h("button", { onclick: () => { addCall(d, pt); rerender(); } }, "apply patch"),
+      responses && d.reasoning == null && h("button", { onclick: () => { d.reasoning = ""; rerender(); } }, "reasoning"),
+      sh && h("button", { onclick: () => { addCall(d, sh); rerender(); } }, "run command"),
       h("button", { onclick: () => { d.text = d.text ? d.text + "\nDone." : "Done."; rerender(); } }, "done")),
     h("div", { class: "sendrow" },
       h("label", {}, "Finish ", h("select", { onchange: (e) => { d.finish = e.target.value; save(); refreshBtn(); } },
@@ -508,6 +577,30 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault(); composerCtx.send();
   }
 });
+
+// ---- draggable split between request and reply (stacked layout)
+(function () {
+  const sp = $("#hsplit"), root = $("#app");
+  let ch = 0;
+  try { ch = Number(localStorage.getItem("seat-ch")) || 0; } catch {}
+  const apply = (px) => {
+    const max = Math.round(innerHeight * 0.8);
+    ch = Math.max(110, Math.min(max, px)); root.style.setProperty("--ch", ch + "px");
+    try { localStorage.setItem("seat-ch", String(ch)); } catch {}
+  };
+  if (ch) apply(ch);
+  sp.addEventListener("pointerdown", (e) => {
+    sp.setPointerCapture(e.pointerId);
+    const move = (m) => apply(innerHeight - m.clientY - 6);
+    const up = () => { sp.removeEventListener("pointermove", move); sp.removeEventListener("pointerup", up); };
+    sp.addEventListener("pointermove", move); sp.addEventListener("pointerup", up);
+  });
+  sp.addEventListener("keydown", (e) => {
+    const cur = ch || Math.round(innerHeight * 0.44);
+    if (e.key === "ArrowUp") { apply(cur + 30); e.preventDefault(); } else if (e.key === "ArrowDown") { apply(cur - 30); e.preventDefault(); }
+  });
+})();
+$("#conv").addEventListener("change", (e) => { S.conv = e.target.value; renderTimeline(); });
 
 // ---- first screen
 document.addEventListener("click", async (e) => {

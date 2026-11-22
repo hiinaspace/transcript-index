@@ -1,7 +1,8 @@
 """HTTP side of `tix seat`: the fake model endpoint, the page API, and script mode.
 
 Model endpoint (wire adapter + store):
-  POST /v1/chat/completions   parks a turn until the page (or the script) answers it
+  POST /v1/chat/completions   OpenAI chat (pi)      } park a turn until the page (or script)
+  POST /v1/responses          OpenAI Responses (Codex) } answers it
   GET  /v1/models             one model, so tools that list models stay happy
 Page API (same-origin JSON, Host and Origin checked):
   GET  /                      the debugger page
@@ -28,12 +29,31 @@ from urllib.parse import parse_qs, urlsplit
 from ..serve import allowed_hosts, host_name
 from . import store as store_mod
 from . import wire_openai as wire
+from . import wire_responses
+
+WIRES = {wire.PATH: wire, wire_responses.PATH: wire_responses}
 
 WEB = Path(__file__).parent / "web"
 MAX_BODY = 64 * 1024 * 1024
 MAX_REPLY = 1024 * 1024
 FINISH = {None, "", "stop", "tool_calls", "length", "content_filter"}
 KEEPALIVE = 10.0
+
+
+wire_openai_BadRequest = wire.BadRequest  # noqa: N816  (both adapters raise this one)
+
+
+def _decode_body(raw: bytes, encoding: str) -> bytes:
+    enc = encoding.strip().lower()
+    if enc in ("", "identity"):
+        return raw
+    if enc == "gzip":
+        import gzip
+        return gzip.decompress(raw)
+    if enc == "zstd":
+        from compression import zstd
+        return zstd.decompress(raw)
+    raise ValueError(f"unsupported Content-Encoding {enc}")
 
 
 class BadReply(ValueError):
@@ -52,7 +72,7 @@ def clean_reply(d) -> dict:
         if not isinstance(status, int) or not 400 <= status <= 599:
             raise BadReply("error.status must be 400..599")
         return {"error": {"status": status, "message": str(err.get("message", "error"))[:1000]},
-                "text": "", "tool_calls": [], "finish_reason": None, "delay_ms": 0}
+                "text": "", "reasoning": "", "tool_calls": [], "finish_reason": None, "delay_ms": 0}
     text = d.get("text", "")
     if not isinstance(text, str):
         raise BadReply("text must be a string")
@@ -64,6 +84,10 @@ def clean_reply(d) -> dict:
         if not isinstance(a, str | dict | list):
             raise BadReply("arguments must be a JSON-text string or an object")
         call = {"name": c["name"], "arguments": a}
+        if c.get("kind") in ("function", "custom"):
+            call["kind"] = c["kind"]
+        if isinstance(c.get("namespace"), str) and c["namespace"]:
+            call["namespace"] = c["namespace"]
         if isinstance(c.get("id"), str) and c["id"]:
             call["id"] = c["id"]
         calls.append(call)
@@ -73,7 +97,10 @@ def clean_reply(d) -> dict:
     delay = d.get("delay_ms", 0)
     if not isinstance(delay, int | float) or isinstance(delay, bool) or not 0 <= delay <= 5000:
         raise BadReply("delay_ms must be 0..5000")
-    return {"text": text, "tool_calls": calls, "finish_reason": fr or None, "delay_ms": int(delay),
+    reasoning = d.get("reasoning", "")
+    if not isinstance(reasoning, str):
+        raise BadReply("reasoning must be a string")
+    return {"text": text, "reasoning": reasoning, "tool_calls": calls, "finish_reason": fr or None, "delay_ms": int(delay),
             "error": None}
 
 
@@ -198,6 +225,7 @@ def make_handler(seat: Seat):
                 if u.path.startswith("/api/turn/"):
                     t = st.get(int(u.path.rsplit("/", 1)[1]))
                     return self._json(200, t) if t else self._json(404, {"error": "no such turn"})
+                seat.log(f"seat: unhandled GET {u.path}")
                 self._json(404, {"error": "not found"})
             except (ValueError, IndexError):
                 self._json(400, {"error": "bad request"})
@@ -209,8 +237,8 @@ def make_handler(seat: Seat):
                 return
             path = urlsplit(self.path).path
             try:
-                if path == wire.PATH:
-                    return self._model_call()
+                if path in WIRES:
+                    return self._model_call(WIRES[path])
                 if path.startswith("/api/turn/") and path.endswith("/reply"):
                     if not self._origin_ok():
                         return
@@ -227,6 +255,7 @@ def make_handler(seat: Seat):
                     if not st.answer(tid, reply):
                         return self._json(409, {"error": "turn is not waiting"})
                     return self._json(200, {"ok": True})
+                seat.log(f"seat: unhandled POST {path}")
                 self._json(404, {"error": "not found"})
             except (ValueError, IndexError):
                 self._json(400, {"error": "bad request"})
@@ -234,13 +263,14 @@ def make_handler(seat: Seat):
                 pass
 
         # -- the model endpoint
-        def _model_call(self):
+        def _model_call(self, wire):
             raw = self._body(MAX_BODY)
             if raw is None:
                 return
             try:
+                raw = _decode_body(raw, self.headers.get("Content-Encoding", ""))
                 req = wire.parse_request(raw.decode("utf-8", "replace"), self.headers)
-            except wire.BadRequest as e:
+            except (wire_openai_BadRequest, OSError, ValueError) as e:
                 return self._json(400, {"error": {"message": str(e), "type": "invalid_request_error"}})
             tid = st.add_turn(req, client=self.client_address[0])
             streaming = wire.wants_stream(req)

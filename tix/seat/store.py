@@ -9,12 +9,14 @@ Normalized request (produced by a wire adapter):
    messages: [{role, text, tool_calls: [{id, name, arguments}], tool_call_id, name}],
    params: {...everything else sent...}, headers: {...redacted...}, raw: <exact body text>}
 Normalized reply (consumed by a wire adapter):
-  {text: str, tool_calls: [{name, arguments: str|dict, id?}], finish_reason: str|None,
+  {text: str, reasoning: str, tool_calls: [{name, arguments: str|dict, id?, kind?, namespace?}],
+   finish_reason: str|None,
    delay_ms: int, error: {status, message}|None}
 """
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 
@@ -37,8 +39,9 @@ def approx_tokens(chars: int) -> int:
 
 def sizes(req: dict) -> dict:
     sysc = len(req.get("system") or "")
-    toolc = sum(len(t.get("name", "")) + len(t.get("description", "")) + len(str(t.get("parameters")))
-                for t in req.get("tools", []))
+    toolc = sum(len(json.dumps(t["raw"])) if "raw" in t else
+                len(t.get("name", "")) + len(t.get("description", "")) + len(str(t.get("parameters")))
+                for t in req.get("tools", []) if t.get("callable") is not False or "raw" not in t)
     msgc = 0
     for m in req.get("messages", []):
         msgc += len(m.get("text") or "")
@@ -49,6 +52,10 @@ def sizes(req: dict) -> dict:
         "body_bytes": len(req.get("raw", "").encode()),
         "approx_tokens": approx_tokens(sysc + toolc + msgc),
     }
+
+
+def req_conv(t: dict) -> str:
+    return t["request"].get("conv", "")
 
 
 class Store:
@@ -65,9 +72,11 @@ class Store:
     # -- harness side
     def add_turn(self, request: dict, client: str = "") -> int:
         with self._cv:
-            prev = self._turns[-1]["request"]["messages"] if self._turns else []
+            conv = request.get("conv", "")
+            before = [t for t in self._turns if t["request"].get("conv", "") == conv]
+            prev = before[-1]["request"]["messages"] if before else []
             msgs = request["messages"]
-            n = common_prefix(prev, msgs) if self._turns else 0
+            n = common_prefix(prev, msgs) if before else 0
             turn = {
                 "id": len(self._turns) + 1,
                 "state": WAITING,
@@ -78,7 +87,8 @@ class Store:
                 # messages[new_from:] are new since the previous request; prefix_changed means
                 # earlier history differs from last time (compaction, edit, a new session).
                 "new_from": n,
-                "prefix_changed": bool(self._turns) and n < len(prev),
+                "prefix_changed": bool(before) and n < len(prev),
+                "prev_id": before[-1]["id"] if before else None,
                 "sizes": sizes(request),
                 "reply": None,
             }
@@ -149,7 +159,7 @@ class Store:
         req = t["request"]
         last = req["messages"][-1] if req["messages"] else None
         return {
-            "id": t["id"], "state": t["state"], "created": t["created"],
+            "id": t["id"], "state": t["state"], "conv": req_conv(t), "conv_label": t["request"].get("conv_label", ""), "created": t["created"],
             "reply": rs,
             "last_role": last["role"] if last else None,
             "last_text": ((last.get("text") or "")[:80] if last else ""),

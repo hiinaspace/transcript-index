@@ -84,18 +84,21 @@ def parse_request(body_text: str, headers) -> dict:
     tools = []
     for t in body.get("tools") or []:
         fn = (t or {}).get("function") or {}
-        tools.append({"name": fn.get("name", ""), "description": fn.get("description", ""),
-                      "parameters": fn.get("parameters") or {}})
+        tools.append({"name": fn.get("name", ""), "label": fn.get("name", ""), "kind": "function",
+                      "description": fn.get("description", ""), "parameters": fn.get("parameters") or {}})
     params = {k: v for k, v in body.items() if k not in ("messages", "tools", "model")}
     return {
         "wire": "openai-chat",
         "model": body.get("model", ""),
         "system": "\n\n".join(system_parts),
+        "system_parts": [{"role": "system", "text": x} for x in system_parts],
         "tools": tools,
         "messages": messages,
         "params": params,
         "headers": redact_headers(dict(headers)),
         "raw": body_text,
+        "conv": "",
+        "conv_label": "",
     }
 
 

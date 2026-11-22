@@ -118,6 +118,12 @@ def cmd_serve(a):
 def cmd_seat(a):
     from .seat import piconfig, server
 
+    if a.seat_cmd == "codex-config":
+        r = piconfig.write_codex(a.dir or piconfig.codex_default_dir(), a.port)
+        print(f"wrote {r['dir']}/config.toml (Codex config only; ~/.codex is not touched, no login used)")
+        print("interactive:\n  " + r["interactive"])
+        print("one shot:\n  " + r["exec"])
+        return
     if a.seat_cmd == "pi-config":
         dest = a.dir or piconfig.default_dir()
         r = piconfig.write(dest, a.port)
@@ -727,6 +733,9 @@ def main(argv=None):
     x.add_argument("--timeout", type=float, default=3600.0, help="seconds to wait for an answer")
     x = ss.add_parser("pi-config", help="write an isolated pi config dir and print the launch command")
     x.add_argument("--dir", help="default: a private dir under the system temp dir")
+    x.add_argument("--port", type=int, default=8791)
+    x = ss.add_parser("codex-config", help="write an isolated CODEX_HOME and print the launch commands")
+    x.add_argument("--dir", help="default: a private dir under the runtime dir")
     x.add_argument("--port", type=int, default=8791)
     s.set_defaults(f=cmd_seat)
 

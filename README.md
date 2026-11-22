@@ -69,6 +69,30 @@ Scripted, no human (used by the tests): `uv run tix seat serve --script replies.
 `{"text": ..., "tool_calls": [{"name": ..., "arguments": {...}}]}` answered in order. The loop test
 against real pi runs when `TIX_SEAT_PI=/path/to/pi` is set and is skipped otherwise.
 
+### Codex CLI as the harness
+
+Same page, same turn store, a second wire adapter (`tix/seat/wire_responses.py`, OpenAI Responses
+API, `POST /v1/responses`). Tested with `codex-cli 0.171.0`.
+
+```
+uv run tix seat serve
+uv run tix seat codex-config           # writes a CODEX_HOME with only the seat provider; prints:
+#   CODEX_HOME=<dir> SEAT_API_KEY=seat-dummy-key codex                       (interactive)
+#   CODEX_HOME=<dir> SEAT_API_KEY=seat-dummy-key codex exec --skip-git-repo-check "..." </dev/null
+```
+
+The config has no `auth.json`, so the real login is never used and `~/.codex` is never read. It
+disables update checks, analytics and feedback and leaves sandbox and approval at Codex's defaults
+(read-only in `exec`; pass `-s workspace-write` yourself if you want it to apply patches). The model
+slug is `gpt-5.5` only because Codex ships tool metadata for it (freeform `apply_patch`, tool
+search); the name is not sent anywhere. Codex needs an unrelated terminal stdin for `exec`, hence
+`</dev/null`. The page shows every input item and tool type Codex sends, unknown ones as raw JSON,
+and the composer can emit text, reasoning-summary items, function calls (schema form), freeform
+calls (a patch in a text area), and several calls at once. When requests come from more than one
+thread, the turn list gets a thread filter and "what is new" is computed within a thread.
+
+The loop test against real Codex runs when `TIX_SEAT_CODEX=/path/to/codex` is set.
+
 ## Sources
 
 | source | what | sessions as |
