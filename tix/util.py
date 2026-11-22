@@ -61,6 +61,17 @@ def partition(spans: list[TSpan], lo: float, hi: float, long_wait: float = 1800.
     """Exclusive classification of [lo, hi]. Returns [(a, b, state, name)] covering
     [lo, hi] without gaps or overlaps, in time order. name is the model (inference), tool
     (tool, subagent), the wait's name (wait_*), or what preceded it (harness)."""
+    return [(a, b, st, nm) for a, b, st, nm, _ln in _partition(spans, lo, hi, long_wait, False)]
+
+
+def partition_keep_len(spans: list[TSpan], lo: float, hi: float):
+    """Like `partition`, but waiting on S stays one state, `wait_s`, and each segment carries
+    the full (unclipped) length of the wait it belongs to as a fifth element (None for other
+    states). Splitting short/long is then `ln > long_wait`, as `partition` does."""
+    return _partition(spans, lo, hi, 0.0, True)
+
+
+def _partition(spans, lo, hi, long_wait, keep_len):
     if hi <= lo:
         return []
     items = []
@@ -84,44 +95,46 @@ def partition(spans: list[TSpan], lo: float, hi: float, long_wait: float = 1800.
 
     def state():
         if infs:
-            return "inference", min(infs.values())[1]
+            return "inference", min(infs.values())[1], None
         if tools:
             _t0, name, sub = min(tools.values())
-            return ("subagent", name) if sub else ("tool", name)
+            return ("subagent", name, None) if sub else ("tool", name, None)
         if waits:
             _t0, name, ln = min(waits.values())
             if name in NOTIFY_WAITS:
-                return ("wait_background", name) if n_bg else ("wait_other", name)
+                return ("wait_background", name, None) if n_bg else ("wait_other", name, None)
             if name == S_WAIT:
-                return ("wait_s_long" if ln > long_wait else "wait_s_short"), name
-            return "wait_other", name
+                if keep_len:
+                    return "wait_s", name, ln
+                return ("wait_s_long" if ln > long_wait else "wait_s_short"), name, None
+            return "wait_other", name, None
         if harness:
-            return "harness", min(harness.values())[1]
-        return "gap", None
+            return "harness", min(harness.values())[1], None
+        return "gap", None, None
 
     while k < len(events):
         x = events[k][0]
         if x > pos:
-            st, nm = state()
-            out.append((pos, x, st, nm))
+            st, nm, ln = state()
+            out.append((pos, x, st, nm, ln))
             pos = x
         while k < len(events) and events[k][0] == x:
             _x, add, i = events[k]
             sp = items[i][2]
             if sp.kind == "inference":
                 if add:
-                    infs[i] = (items[i][0], sp.name or "?")
+                    infs[i] = (sp.t0, sp.name or "?")
                 else:
                     infs.pop(i, None)
             elif sp.kind == "harness":
                 if add:
-                    harness[i] = (items[i][0], sp.detail.get("trig") or "?")
+                    harness[i] = (sp.t0, sp.detail.get("trig") or "?")
                 else:
                     harness.pop(i, None)
             elif sp.kind == "tool":
                 if add:
                     sub = sp.name in AGENT_TOOLS and not sp.detail.get("bg")
-                    tools[i] = (items[i][0], sp.name or "?", sub)
+                    tools[i] = (sp.t0, sp.name or "?", sub)
                 else:
                     tools.pop(i, None)
             elif sp.kind == "background":
@@ -129,20 +142,21 @@ def partition(spans: list[TSpan], lo: float, hi: float, long_wait: float = 1800.
             elif sp.kind == "wait":
                 if add:
                     ln = sp.full_len if sp.full_len is not None else sp.t1 - sp.t0
-                    waits[i] = (items[i][0], sp.name or "", ln)
+                    waits[i] = (sp.t0, sp.name or "", ln)
                 else:
                     waits.pop(i, None)
             k += 1
     if pos < hi:
-        st, nm = state()
-        out.append((pos, hi, st, nm))
+        st, nm, ln = state()
+        out.append((pos, hi, st, nm, ln))
     # merge neighbours with the same state
     merged: list[list] = []
-    for a, b, st, nm in out:
-        if merged and merged[-1][2] == st and merged[-1][3] == nm and merged[-1][1] == a:
-            merged[-1][1] = b
+    for a, b, st, nm, ln in out:
+        m = merged[-1] if merged else None
+        if m and m[2] == st and m[3] == nm and m[1] == a and m[4] == ln:
+            m[1] = b
         else:
-            merged.append([a, b, st, nm])
+            merged.append([a, b, st, nm, ln])
     return [tuple(m) for m in merged]
 
 

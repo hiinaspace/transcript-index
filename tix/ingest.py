@@ -149,6 +149,9 @@ def run(
                 "DELETE FROM spans WHERE sid IN (SELECT sid FROM sessions WHERE source='agentsview')"
             )
             con.execute(
+                "DELETE FROM states WHERE sid IN (SELECT sid FROM sessions WHERE source='agentsview')"
+            )
+            con.execute(
                 "DELETE FROM messages WHERE sid IN (SELECT sid FROM sessions WHERE source='agentsview')"
             )
             con.execute("DELETE FROM sessions WHERE source='agentsview'")
