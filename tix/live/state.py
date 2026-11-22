@@ -28,7 +28,32 @@ MAIN = "main"
 # The only keys a reduced event may carry. Anything else is dropped by reduce().
 REDUCED_KEYS = (
     "ev", "sid", "aid", "atype", "tool", "tuid", "cwd", "ts", "ntype", "cmd", "dur", "intr", "bg",
+    "ctx", "model",
 )
+
+# Context window. `ctx` is a token count (input + cache read + cache creation of the newest
+# assistant message), `model` a model id; the forwarder sends nothing else from the transcript.
+# Limits are by model-id substring (first match wins); the default is 200k. Transcripts usually
+# record the plain model id even for a 1M-window run, so a count past the limit steps up a tier.
+CTX_DEFAULT_LIMIT = 200_000
+CTX_LIMITS = (("[1m]", 1_000_000), ("-1m", 1_000_000), (":1m", 1_000_000))
+CTX_TIERS = (200_000, 1_000_000)
+CTX_RESET_RATIO = 0.6  # a new count at or under this share of the old one is a compaction/clear
+CTX_RESET_MIN = 20_000  # ...when the old one was at least this big
+CTX_MAX = 10**9
+MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}")
+
+
+def context_limit(model: str, ctx: int = 0, override: int | None = None) -> int:
+    """Window size to show `ctx` against. `override` (the daemon flag) wins over everything."""
+    if override:
+        return override
+    m = (model or "").lower()
+    lim = next((v for k, v in CTX_LIMITS if k in m), CTX_DEFAULT_LIMIT)
+    for tier in CTX_TIERS:
+        if tier >= lim and ctx <= tier:
+            return tier
+    return max(lim, ctx)
 
 LABEL_CHARS = 24
 SUBCMD_TOOLS = frozenset(
@@ -123,6 +148,12 @@ def reduce(payload: dict, ts: float | None = None) -> dict | None:
         bg = len(payload["background_tasks"])
     if isinstance(bg, int) and not isinstance(bg, bool) and bg:
         out["bg"] = bg
+    ctx = payload.get("ctx")
+    if isinstance(ctx, int) and not isinstance(ctx, bool) and 0 < ctx <= CTX_MAX:
+        out["ctx"] = ctx
+        model = payload.get("model")
+        if isinstance(model, str) and MODEL_RE.fullmatch(model):
+            out["model"] = model
     t = ts if ts is not None else payload.get("ts")
     if finite(t):
         out["ts"] = float(t)
@@ -137,6 +168,7 @@ class Config:
     expire_after: float = 1800.0  # silent session removed
     ended_linger: float = 30.0  # finished subagent stays visible this long
     history: float = 7200.0  # rolling history kept per agent
+    ctx_limit: int | None = None  # force this window size for every agent (daemon flag)
 
 
 @dataclass
@@ -162,6 +194,10 @@ class Agent:
     long: list[list] = field(default_factory=list)  # [t0, t1] spans of closed calls past long_tool
     wait_for: set = field(default_factory=set)  # open tool ids a permission/dialog wait belongs to
     wait_bound: bool = False
+    ctx: int = 0  # tokens in the context window at the newest assistant message (0 = unknown)
+    ctx_model: str = ""
+    ctx_at: float = 0.0
+    ctx_reset: float = 0.0  # when the count last fell sharply (compaction or clear)
 
 
 @dataclass
@@ -250,6 +286,18 @@ class Machine:
         if a.state in ("tool", "inference"):
             self._set(a, "inference", t)
 
+    def _ctx(self, a: Agent, e: dict, t: float) -> bool:
+        n, m = e.get("ctx"), e.get("model", "")
+        if not isinstance(n, int) or isinstance(n, bool) or n <= 0:
+            return False
+        if a.ctx >= CTX_RESET_MIN and n <= a.ctx * CTX_RESET_RATIO:
+            a.ctx_reset = t
+        changed = n != a.ctx or bool(m and m != a.ctx_model)
+        a.ctx, a.ctx_at = n, t
+        if m:
+            a.ctx_model = m
+        return changed
+
     def _ts(self, e: dict, now: float) -> float:
         t = e.get("ts")
         if not finite(t) or abs(t - now) > 86400:
@@ -300,6 +348,7 @@ class Machine:
             if a is None or not is_sub:
                 return None
             self._clear_tools(a, t)
+            self._ctx(a, e, t)
             if self._set(a, "ended", t):
                 a.ended_at = t
             return sid
@@ -312,6 +361,7 @@ class Machine:
         a.last_ts = max(a.last_ts, t)
         if a.state == "ended":  # late event for a finished subagent
             return None
+        changed |= self._ctx(a, e, t)
 
         if ev == "SessionStart":
             if not a.tools and a.state == "inference" and a.since == a.created:
@@ -433,6 +483,13 @@ class Machine:
         lo = now - window
         d["long"] = [[max(x, lo), y] for x, y in a.long if y >= lo]
         d["opened"] = sorted(t.started for t in a.tools.values())
+        if a.ctx:
+            d["ctx"] = {
+                "n": a.ctx,
+                "limit": context_limit(a.ctx_model, a.ctx, self.cfg.ctx_limit),
+                "model": a.ctx_model,
+                "reset": a.ctx_reset,
+            }
         if a.tools:
             oldest = min(a.tools.values(), key=lambda x: x.started)
             d["tool"] = {

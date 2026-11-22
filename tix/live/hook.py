@@ -6,8 +6,10 @@ bad input, anything). It never blocks a session for more than TIMEOUT seconds.
 
 Only what the state machine needs is sent: event name, session id, agent id/type, tool name,
 tool_use_id, cwd, notification type, a Bash command label (program name, plus a subcommand for a few tools), duration, interrupt flag, and a
-count of background tasks. Prompts, tool inputs and outputs, and assistant messages are never
-forwarded. Keep reduce() in sync with tix/live/state.py (a test compares them).
+count of background tasks. On Stop, SubagentStop and PostToolUse only, the tail of the transcript is
+read for the newest assistant message's token usage; two things come out of it, a token count (input
++ cache read + cache creation) and a model id that matches a strict pattern. No transcript text is
+ever forwarded. Prompts, tool inputs and outputs, and assistant messages are never forwarded. Keep reduce() in sync with tix/live/state.py (a test compares them).
 
 Env: TIX_LIVE_URL (default http://127.0.0.1:8766/hook).
 """
@@ -17,6 +19,7 @@ import math
 import os
 import re
 import shlex
+import stat
 import sys
 import time
 
@@ -28,6 +31,10 @@ SUBCMD_TOOLS = frozenset("git uv cargo npm pnpm kubectl docker nix systemctl gh 
 _ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _PROG = re.compile(r"[A-Za-z0-9._+-]{1,%d}" % LABEL_CHARS)
 _SUB = re.compile(r"[a-z][a-z0-9-]{0,%d}" % (LABEL_CHARS - 1))
+TAIL_BYTES = 256 * 1024
+CTX_EVENTS = frozenset(("Stop", "SubagentStop", "PostToolUse"))
+CTX_MAX = 10**9
+_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,63}")
 _ENV_ARG_FLAGS = frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"})
 
 
@@ -82,7 +89,71 @@ def _s(v, n):
     return v[:n] if isinstance(v, str) and v else None
 
 
-def reduce(p, ts):
+def _count(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= CTX_MAX else None
+
+
+def usage_tail(path, main_only=False, tail=TAIL_BYTES):
+    """(context_tokens, model) from the newest assistant record in the last `tail` bytes of a
+    transcript, or None. Only two numbers' worth of facts leave this function: the sum of
+    input_tokens, cache_read_input_tokens and cache_creation_input_tokens, and the model id when
+    it matches _MODEL. A cut first line, a half-written last line, junk lines and files without
+    usage are all skipped. `main_only` ignores sidechain (subagent) records."""
+    try:
+        if not isinstance(path, str) or not path:
+            return None
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            size = os.fstat(fd).st_size
+            off = max(0, size - tail)
+            os.lseek(fd, off, os.SEEK_SET)
+            data = os.read(fd, tail)
+        finally:
+            os.close(fd)
+        lines = data.split(b"\n")
+        if off > 0:
+            lines = lines[1:]  # the first line is cut in the middle
+        for line in reversed(lines):
+            if b'"usage"' not in line:
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue  # truncated or damaged line
+            if not isinstance(rec, dict) or rec.get("type") != "assistant":
+                continue
+            if main_only and rec.get("isSidechain") is True:
+                continue
+            msg = rec.get("message")
+            use = msg.get("usage") if isinstance(msg, dict) else None
+            if not isinstance(use, dict):
+                continue
+            parts = [_count(use.get(k)) for k in
+                     ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")]
+            parts = [x or 0 for x in parts if x is not None]
+            total = sum(parts)
+            if total <= 0 or total > CTX_MAX:
+                continue
+            model = msg.get("model")
+            return total, (model if isinstance(model, str) and _MODEL.fullmatch(model) else "")
+    except BaseException:  # noqa: BLE001
+        pass
+    return None
+
+
+def ctx_for(p):
+    """Usage for a hook payload, only on the events that carry it. A subagent's own events use
+    its own transcript (agent_transcript_path) or nothing; they never borrow the main one."""
+    if not isinstance(p, dict) or p.get("hook_event_name") not in CTX_EVENTS:
+        return None
+    if p.get("agent_id"):
+        return usage_tail(p.get("agent_transcript_path"))
+    return usage_tail(p.get("transcript_path"), main_only=True)
+
+
+def reduce(p, ts, ctx=None):
     if not isinstance(p, dict):
         return None
     ev, sid = _s(p.get("hook_event_name"), 40), _s(p.get("session_id"), 80)
@@ -113,6 +184,10 @@ def reduce(p, ts):
     bt = p.get("background_tasks")
     if isinstance(bt, list) and bt:
         out["bg"] = len(bt)
+    if isinstance(ctx, tuple) and len(ctx) == 2 and _count(ctx[0]):
+        out["ctx"] = ctx[0]
+        if isinstance(ctx[1], str) and _MODEL.fullmatch(ctx[1]):
+            out["model"] = ctx[1]
     out["ts"] = ts
     return out
 
@@ -120,7 +195,8 @@ def reduce(p, ts):
 def main():
     try:
         raw = sys.stdin.buffer.read(MAX_STDIN)
-        ev = reduce(json.loads(raw), time.time())
+        p = json.loads(raw)
+        ev = reduce(p, time.time(), ctx_for(p))
         if ev is None:
             return
         body = json.dumps(ev, separators=(",", ":")).encode()

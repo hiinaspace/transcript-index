@@ -888,3 +888,197 @@ def test_replay_speed_must_be_finite_and_positive():
         assert e.value.code == 2
     with pytest.raises(ValueError):
         replay.run(str(ROOT / "live_sample.jsonl"), "http://127.0.0.1:1/hook", 0.0)
+
+
+# ================================================================ context window
+
+SENTINEL = "SENTINEL-transcript-text-9f3a"
+
+
+def asst(inp, cr, cc, model="example-model-a", text=SENTINEL, **extra):
+    return json.dumps({"type": "assistant", "message": {
+        "model": model, "content": [{"type": "text", "text": text}],
+        "usage": {"input_tokens": inp, "cache_read_input_tokens": cr,
+                  "cache_creation_input_tokens": cc, "output_tokens": 7}}, **extra})
+
+
+def test_tail_reader_sums_the_three_input_counts_of_the_newest_record(tmp_path):
+    f = tmp_path / "t.jsonl"
+    f.write_text("\n".join([asst(1, 2, 3), json.dumps({"type": "user", "message": SENTINEL}),
+                            asst(10, 2000, 300, model="example-model-b[1m]"),
+                            json.dumps({"type": "user", "message": SENTINEL})]) + "\n")
+    assert hook.usage_tail(str(f)) == (2310, "example-model-b[1m]")
+
+
+def test_tail_reader_large_file_reads_only_the_tail(tmp_path):
+    f = tmp_path / "big.jsonl"
+    with open(f, "w") as o:
+        o.write(asst(1, 1, 1) + "\n")
+        for _ in range(3000):
+            o.write(json.dumps({"type": "user", "message": "x" * 200}) + "\n")
+        o.write(asst(5, 500, 50) + "\n")
+    assert f.stat().st_size > hook.TAIL_BYTES
+    assert hook.usage_tail(str(f)) == (555, "example-model-a")
+    # the only usage record is far outside the window: nothing found, no error
+    g = tmp_path / "far.jsonl"
+    with open(g, "w") as o:
+        o.write(asst(1, 1, 1) + "\n")
+        for _ in range(3000):
+            o.write(json.dumps({"type": "user", "message": "x" * 200}) + "\n")
+    assert hook.usage_tail(str(g)) is None
+
+
+def test_tail_reader_tolerates_truncated_last_line_and_cut_first_line(tmp_path):
+    f = tmp_path / "t.jsonl"
+    f.write_text(asst(7, 70, 700) + "\n" + asst(9, 9, 9)[:60])  # last record half written
+    assert hook.usage_tail(str(f)) == (777, "example-model-a")
+    h = tmp_path / "cut.jsonl"
+    h.write_text("x" * 5000 + "\n" + asst(1, 2, 3) + "\n")
+    assert hook.usage_tail(str(h), tail=len(asst(1, 2, 3)) + 3) == (6, "example-model-a")
+
+
+def test_tail_reader_no_usage_missing_unreadable_and_junk(tmp_path):
+    f = tmp_path / "t.jsonl"
+    f.write_text(json.dumps({"type": "user", "message": SENTINEL}) + "\nnot json {usage\n")
+    for p in (str(f), str(tmp_path / "missing"), str(tmp_path), "", None, 5):
+        assert hook.usage_tail(p) is None
+    f.write_text(asst(0, 0, 0) + "\n" + asst("9", None, True) + "\n")
+    assert hook.usage_tail(str(f)) is None
+    f.write_text(asst(1, 1, 1, model="bad model " + SENTINEL) + "\n")
+    assert hook.usage_tail(str(f)) == (3, "")  # an odd model id is dropped, never forwarded
+
+
+def test_tail_reader_main_ignores_sidechain_records(tmp_path):
+    f = tmp_path / "t.jsonl"
+    f.write_text(asst(100, 0, 0) + "\n" + asst(5, 0, 0, isSidechain=True) + "\n")
+    assert hook.usage_tail(str(f), main_only=True) == (100, "example-model-a")
+    assert hook.usage_tail(str(f)) == (5, "example-model-a")
+
+
+def test_ctx_only_on_the_three_events_and_subagents_use_their_own_transcript(tmp_path):
+    main, sub = tmp_path / "main.jsonl", tmp_path / "sub.jsonl"
+    main.write_text(asst(1000, 0, 0) + "\n")
+    sub.write_text(asst(50, 0, 0) + "\n")
+    base = {"session_id": SID, "transcript_path": str(main)}
+    for name in ("Stop", "SubagentStop", "PostToolUse"):
+        assert hook.ctx_for({**base, "hook_event_name": name}) == (1000, "example-model-a")
+    for name in ("PreToolUse", "UserPromptSubmit", "Notification", "SessionStart"):
+        assert hook.ctx_for({**base, "hook_event_name": name}) is None
+    sp = {**base, "hook_event_name": "PostToolUse", "agent_id": "a1"}
+    assert hook.ctx_for(sp) is None  # no agent transcript offered: no clutter, not the main one
+    assert hook.ctx_for({**sp, "agent_transcript_path": str(sub)}) == (50, "example-model-a")
+
+
+def test_reducers_agree_on_ctx_and_reject_bad_values():
+    p = {"hook_event_name": "Stop", "session_id": "s"}
+    assert hook.reduce(p, 1.0, (123, "m-1")) == reduce({**p, "ctx": 123, "model": "m-1"}, 1.0)
+    for bad in (0, -5, True, 1.5, "9", 10**12):
+        assert "ctx" not in reduce({**p, "ctx": bad}, 1.0)
+    assert "model" not in reduce({**p, "ctx": 5, "model": "no spaces allowed"}, 1.0)
+    assert "ctx" not in hook.reduce(p, 1.0, (True, "m"))
+
+
+def test_forwarder_sends_numbers_never_transcript_text(tmp_path):
+    f = tmp_path / "t.jsonl"
+    f.write_text(asst(100, 20000, 300, text=SENTINEL) + "\n")
+    got = []
+
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):
+            got.append(self.rfile.read(int(self.headers["Content-Length"])))
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    th = threading.Thread(target=srv.handle_request)
+    th.start()
+    payload = {k: v for k, v in fat_payload().items() if k != "agent_id"}
+    payload["transcript_path"] = str(f)
+    p, _ = run_hook(json.dumps(payload).encode(), f"http://127.0.0.1:{srv.server_port}/hook")
+    th.join(5)
+    srv.server_close()
+    assert p.returncode == 0 and p.stdout == b"" and p.stderr == b"" and len(got) == 1
+    assert SENTINEL.encode() not in got[0] and str(f).encode() not in got[0]
+    e = json.loads(got[0])
+    assert e["ctx"] == 20400 and e["model"] == "example-model-a"
+    assert set(e) <= set(__import__("tix.live.state", fromlist=["x"]).REDUCED_KEYS)
+
+
+def test_forwarder_stays_quiet_with_unreadable_transcript(tmp_path):
+    url = f"http://127.0.0.1:{free_port()}/hook"
+    payload = {**fat_payload(), "transcript_path": str(tmp_path / "nope.jsonl")}
+    p, dt = run_hook(json.dumps(payload).encode(), url)
+    assert p.returncode == 0 and p.stdout == b"" and p.stderr == b"" and dt < 1.0
+
+
+def test_context_limit_table():
+    from tix.live.state import context_limit as cl
+
+    assert cl("example-model-a", 1000) == 200_000
+    assert cl("", 1000) == 200_000
+    assert cl("example-model-b[1m]", 1000) == 1_000_000
+    assert cl("example-model-b-1m", 5) == 1_000_000
+    assert cl("example-model-a", 250_000) == 1_000_000  # plain id but past 200k: a 1M window
+    assert cl("example-model-a", 5_000_000) == 5_000_000
+    assert cl("example-model-a", 1000, override=64_000) == 64_000
+
+
+def test_reducer_tracks_context_and_compaction():
+    m = mk()
+    ev(m, 0, "UserPromptSubmit")
+    ev(m, 1, "PostToolUse", tuid="a", tool="Read", ctx=150_000, model="example-model-a")
+    a = ag(m)
+    assert a.ctx == 150_000 and a.ctx_reset == 0
+    v = m.agent_view(m.sessions[SID], a, T0 + 2, 1800)
+    assert v["ctx"] == {"n": 150_000, "limit": 200_000, "model": "example-model-a", "reset": 0.0}
+    ev(m, 2, "PostToolUse", tuid="b", tool="Read", ctx=160_000)
+    assert a.ctx_reset == 0 and a.ctx_model == "example-model-a"
+    ev(m, 3, "Stop", ctx=40_000)  # compaction: fell under 60% of the old count
+    assert a.ctx == 40_000 and a.ctx_reset == T0 + 3
+    ev(m, 4, "PostToolUse", tuid="c", tool="Read", ctx=30_000)  # small old count: no reset
+    assert a.ctx_reset == T0 + 3
+    ev(m, 5, "PostToolUse", tuid="d", tool="Read")  # events without usage keep the last count
+    assert a.ctx == 30_000
+
+
+def test_visible_change_when_only_context_changes():
+    m = mk()
+    ev(m, 0, "UserPromptSubmit")
+    assert ev(m, 1, "PostToolUse", tool="Read", ctx=1000) == SID
+    assert ev(m, 2, "PostToolUse", tool="Read", ctx=1000) is None
+    assert ev(m, 3, "PostToolUse", tool="Read", ctx=2000) == SID
+
+
+def test_subagent_context_is_its_own_and_survives_stop():
+    m = mk()
+    ev(m, 0, "UserPromptSubmit", ctx=100_000)
+    ev(m, 1, "SubagentStart", aid="s1", atype="Explore")
+    ev(m, 2, "SubagentStop", aid="s1", ctx=30_000, model="example-model-a")
+    assert ag(m, "s1").ctx == 30_000 and ag(m).ctx == 100_000
+
+
+def test_agents_without_usage_have_no_ctx_in_the_view():
+    m = mk()
+    ev(m, 0, "UserPromptSubmit")
+    assert "ctx" not in m.agent_view(m.sessions[SID], ag(m), T0 + 1, 1800)
+
+
+def test_daemon_context_limit_override_and_sample_contexts():
+    m = Machine(Config(ctx_limit=64_000))
+    m.apply({"ev": "Stop", "sid": SID, "ts": T0, "ctx": 32_000}, now=T0)
+    v = m.agent_view(m.sessions[SID], ag(m), T0, 1800)
+    assert v["ctx"]["limit"] == 64_000
+    evs = replay.load(str(ROOT / "live_sample.jsonl"))
+    fr, resets = set(), 0
+    mm = Machine(Config(long_tool=8, very_long_tool=25, idle_after=20))
+    for e in evs:
+        mm.apply({**e, "ts": 3_000_000 + e["t"]}, now=3_000_000 + e["t"])
+        for s in mm.sessions.values():
+            for a in s.agents.values():
+                if a.ctx:
+                    fr.add(min(4, int(a.ctx / mm.agent_view(s, a, 3_000_000, 1)["ctx"]["limit"] * 5)))
+                resets += bool(a.ctx_reset)
+    assert fr == {0, 1, 2, 3, 4} and resets

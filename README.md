@@ -32,13 +32,14 @@ uv run tix sql "select ..."
 
 A prototype "what are my agents doing right now" page fed by Claude Code hooks: per session and per
 subagent, whether it is in inference, in a tool (which, how long), waiting on S, or idle, with a
-30-minute strip per agent and a mascot (thinking vs spinning on a chair, escalating on long tools).
+30-minute strip per agent and a mascot: thinking, typing at a laptop while a tool runs, spinning on its chair once a tool passes the long threshold (a dizzier spin later, silly at the very-long one). Desk clutter around it (sticky notes, paper stacks, a whiteboard, teetering piles) shows how full the context window is, in five steps from 2%, 20%, 40%, 60% and 80%; a sharp drop (compaction) sweeps the desk clear. The tooltip on the mascot has the number. On the page only, a tool pose is held at least 0.6 s so quick tool/thinking alternation does not strobe; the chip and strip stay exact.
 Stdlib only; nothing is written to disk unless `--record`. The daemon binds loopback by default and has no auth.
 
 ```
 uv run tix live daemon                       # http://127.0.0.1:8766/  (--long-tool 60 --very-long-tool 600)
 uv run tix live replay tests/live_sample.jsonl --speed 1   # synthetic demo; pair with a short-threshold daemon:
 uv run tix live daemon --long-tool 8 --very-long-tool 25 --idle-after 20
+# --context-limit TOKENS forces one window size; default is 200k, 1M for ids with [1m] or -1m, or once a count passes 200k
 # page options (URL hash): #win=100 strip window in seconds, #sheet contact sheet of all mascot poses, #sheet&t=1.2 frozen at t
 ```
 
@@ -54,7 +55,7 @@ The fragment runs the hook with the Python that generated it (`sys.executable`, 
 The forwarder (`tix/live/hook.py`, run as plain `python3`) sends a reduced event (event name, session and
 agent ids, tool name and id, cwd, notification type, a Bash command label, duration) to the daemon with a
 0.3 s timeout and always exits 0 with no output. `TIX_LIVE_URL` may be http or https (TLS is used for https); any other scheme sends nothing. Prompts, tool inputs and outputs, and assistant text are never
-sent. The Bash label is the program's basename (leading `NAME=value` words and `env` skipped), plus the next word only for git, uv, cargo, npm, pnpm, kubectl, docker, nix, systemctl, gh and tix; an unparsable command is `?`, and nothing else from the command line leaves the forwarder. Hook events used: SessionStart, UserPromptSubmit, PreToolUse,
+sent. On Stop, SubagentStop and PostToolUse only, the forwarder also reads the last 256 KB of the transcript (the subagent's own transcript for subagent events, none if the payload has none) and sends two things from the newest assistant record: the sum of input, cache-read and cache-creation tokens, and the model id if it is a plain id-shaped string. No transcript text leaves it. The Bash label is the program's basename (leading `NAME=value` words and `env` skipped), plus the next word only for git, uv, cargo, npm, pnpm, kubectl, docker, nix, systemctl, gh and tix; an unparsable command is `?`, and nothing else from the command line leaves the forwarder. Hook events used: SessionStart, UserPromptSubmit, PreToolUse,
 PostToolUse, PostToolUseFailure, PostToolBatch, PermissionRequest, PermissionDenied, Notification,
 SubagentStart, SubagentStop, Stop, StopFailure, SessionEnd.
 

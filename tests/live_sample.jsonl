@@ -5,13 +5,13 @@
 {"t": 3, "ev": "SessionStart", "sid": "sess-harbor-0002", "cwd": "/work/harbor-ui"}
 {"t": 3, "ev": "UserPromptSubmit", "sid": "sess-render-0004", "cwd": "/work/render-farm"}
 {"t": 4, "ev": "PreToolUse", "sid": "sess-lantern-0001", "tool": "Read", "tuid": "tA1"}
-{"t": 5, "ev": "PostToolUse", "sid": "sess-lantern-0001", "tool": "Read", "tuid": "tA1"}
+{"t": 5, "ev": "PostToolUse", "sid": "sess-lantern-0001", "tool": "Read", "tuid": "tA1", "ctx": 22000, "model": "example-model-a"}
 {"t": 5, "ev": "UserPromptSubmit", "sid": "sess-harbor-0002", "cwd": "/work/harbor-ui"}
 {"t": 6, "ev": "PreToolUse", "sid": "sess-lantern-0001", "tool": "Grep", "tuid": "tA2"}
 {"t": 6, "ev": "PreToolUse", "sid": "sess-render-0004", "tool": "Bash", "tuid": "tD1", "cmd": "uv run"}
 {"t": 6, "ev": "PreToolUse", "sid": "sess-render-0004", "tool": "Bash", "tuid": "tD2", "cmd": "ls -la"}
-{"t": 7, "ev": "PostToolUse", "sid": "sess-lantern-0001", "tool": "Grep", "tuid": "tA2"}
-{"t": 7, "ev": "PostToolUse", "sid": "sess-render-0004", "tool": "Bash", "tuid": "tD2"}
+{"t": 7, "ev": "PostToolUse", "sid": "sess-lantern-0001", "tool": "Grep", "tuid": "tA2", "ctx": 41000, "model": "example-model-a"}
+{"t": 7, "ev": "PostToolUse", "sid": "sess-render-0004", "tool": "Bash", "tuid": "tD2", "ctx": 120000, "model": "example-model-a"}
 {"t": 8, "ev": "PreToolUse", "sid": "sess-lantern-0001", "tool": "Agent", "tuid": "tA3"}
 {"t": 9, "ev": "SubagentStart", "sid": "sess-lantern-0001", "aid": "agent-ex1", "atype": "Explore"}
 {"t": 9.2, "ev": "SubagentStart", "sid": "sess-lantern-0001", "aid": "agent-ex2", "atype": "general-purpose"}
@@ -19,33 +19,33 @@
 {"t": 12, "ev": "PreToolUse", "sid": "sess-lantern-0001", "aid": "agent-ex1", "tool": "Grep", "tuid": "tE1"}
 {"t": 12, "ev": "PreToolUse", "sid": "sess-lantern-0001", "aid": "agent-ex1", "tool": "Read", "tuid": "tE2"}
 {"t": 12, "ev": "PreToolUse", "sid": "sess-harbor-0002", "tool": "Bash", "tuid": "tB1", "cmd": "npm test"}
-{"t": 13, "ev": "PostToolUse", "sid": "sess-lantern-0001", "aid": "agent-ex1", "tool": "Read", "tuid": "tE2"}
+{"t": 13, "ev": "PostToolUse", "sid": "sess-lantern-0001", "aid": "agent-ex1", "tool": "Read", "tuid": "tE2", "ctx": 20000, "model": "example-model-a"}
 {"t": 14, "ev": "PostToolUse", "sid": "sess-lantern-0001", "aid": "agent-ex1", "tool": "Grep", "tuid": "tE1"}
 {"t": 14, "ev": "PostToolBatch", "sid": "sess-lantern-0001", "aid": "agent-ex1"}
 {"t": 14.5, "ev": "PreToolUse", "sid": "sess-lantern-0001", "aid": "agent-ex2", "tool": "Bash", "tuid": "tE3", "cmd": "sleep 40"}
 {"t": 20, "ev": "PreToolUse", "sid": "sess-lantern-0001", "aid": "agent-ex1", "tool": "Read", "tuid": "tE4"}
 {"t": 21, "ev": "PostToolUse", "sid": "sess-lantern-0001", "aid": "agent-ex1", "tool": "Read", "tuid": "tE4"}
 {"t": 26, "ev": "PostToolUseFailure", "sid": "sess-harbor-0002", "tool": "Bash", "tuid": "tB1", "dur": 14000}
-{"t": 30, "ev": "SubagentStop", "sid": "sess-lantern-0001", "aid": "agent-ex1", "atype": "Explore"}
+{"t": 30, "ev": "SubagentStop", "sid": "sess-lantern-0001", "aid": "agent-ex1", "atype": "Explore", "ctx": 36000, "model": "example-model-a"}
 {"t": 34, "ev": "PreToolUse", "sid": "sess-harbor-0002", "tool": "Write", "tuid": "tB2"}
-{"t": 34.5, "ev": "PostToolUse", "sid": "sess-harbor-0002", "tool": "Write", "tuid": "tB2"}
+{"t": 34.5, "ev": "PostToolUse", "sid": "sess-harbor-0002", "tool": "Write", "tuid": "tB2", "ctx": 190000, "model": "example-model-b[1m]"}
 {"t": 40, "ev": "Notification", "sid": "sess-harbor-0002", "ntype": "elicitation_dialog"}
 {"t": 45, "ev": "UserPromptSubmit", "sid": "sess-notes-0003", "cwd": "/work/notes-sync"}
 {"t": 52, "ev": "UserPromptSubmit", "sid": "sess-harbor-0002"}
-{"t": 54.5, "ev": "PostToolUse", "sid": "sess-lantern-0001", "aid": "agent-ex2", "tool": "Bash", "tuid": "tE3"}
-{"t": 58, "ev": "SubagentStop", "sid": "sess-lantern-0001", "aid": "agent-ex2", "atype": "general-purpose"}
+{"t": 54.5, "ev": "PostToolUse", "sid": "sess-lantern-0001", "aid": "agent-ex2", "tool": "Bash", "tuid": "tE3", "ctx": 64000, "model": "example-model-a"}
+{"t": 58, "ev": "SubagentStop", "sid": "sess-lantern-0001", "aid": "agent-ex2", "atype": "general-purpose", "ctx": 71000, "model": "example-model-a"}
 {"t": 58, "ev": "PreToolUse", "sid": "sess-notes-0003", "tool": "mcp__calendar__list", "tuid": "tC1"}
-{"t": 58.4, "ev": "PostToolUse", "sid": "sess-notes-0003", "tool": "mcp__calendar__list", "tuid": "tC1"}
-{"t": 58.5, "ev": "PostToolUse", "sid": "sess-lantern-0001", "tool": "Agent", "tuid": "tA3"}
+{"t": 58.4, "ev": "PostToolUse", "sid": "sess-notes-0003", "tool": "mcp__calendar__list", "tuid": "tC1", "ctx": 9000, "model": "example-model-a"}
+{"t": 58.5, "ev": "PostToolUse", "sid": "sess-lantern-0001", "tool": "Agent", "tuid": "tA3", "ctx": 78000, "model": "example-model-a"}
 {"t": 59, "ev": "PostToolBatch", "sid": "sess-lantern-0001"}
 {"t": 60, "ev": "PreToolUse", "sid": "sess-harbor-0002", "tool": "WebFetch", "tuid": "tB3"}
 {"t": 63, "ev": "PreToolUse", "sid": "sess-lantern-0001", "tool": "Edit", "tuid": "tA4"}
-{"t": 63, "ev": "PostToolUse", "sid": "sess-harbor-0002", "tool": "WebFetch", "tuid": "tB3"}
+{"t": 63, "ev": "PostToolUse", "sid": "sess-harbor-0002", "tool": "WebFetch", "tuid": "tB3", "ctx": 412000, "model": "example-model-b[1m]"}
 {"t": 63.2, "ev": "PermissionRequest", "sid": "sess-lantern-0001", "tool": "Edit"}
-{"t": 70, "ev": "Stop", "sid": "sess-harbor-0002"}
-{"t": 72, "ev": "PostToolUse", "sid": "sess-lantern-0001", "tool": "Edit", "tuid": "tA4"}
+{"t": 70, "ev": "Stop", "sid": "sess-harbor-0002", "ctx": 520000, "model": "example-model-b[1m]"}
+{"t": 72, "ev": "PostToolUse", "sid": "sess-lantern-0001", "tool": "Edit", "tuid": "tA4", "ctx": 112000, "model": "example-model-a"}
 {"t": 75, "ev": "PreToolUse", "sid": "sess-lantern-0001", "tool": "Bash", "tuid": "tA5", "cmd": "pytest -q"}
-{"t": 80, "ev": "PostToolUse", "sid": "sess-lantern-0001", "tool": "Bash", "tuid": "tA5"}
-{"t": 84, "ev": "Stop", "sid": "sess-lantern-0001"}
-{"t": 95, "ev": "PostToolUse", "sid": "sess-render-0004", "tool": "Bash", "tuid": "tD1"}
-{"t": 97, "ev": "Stop", "sid": "sess-render-0004"}
+{"t": 80, "ev": "PostToolUse", "sid": "sess-lantern-0001", "tool": "Bash", "tuid": "tA5", "ctx": 150000, "model": "example-model-a"}
+{"t": 84, "ev": "Stop", "sid": "sess-lantern-0001", "ctx": 48000, "model": "example-model-a"}
+{"t": 95, "ev": "PostToolUse", "sid": "sess-render-0004", "tool": "Bash", "tuid": "tD1", "ctx": 176000, "model": "example-model-a"}
+{"t": 97, "ev": "Stop", "sid": "sess-render-0004", "ctx": 184000, "model": "example-model-a"}
