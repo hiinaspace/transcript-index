@@ -135,6 +135,25 @@ repeated `response.in_progress`); SSE comments do not reset Codex's stream idle 
 Pi needed nothing. Non-streaming harness requests cannot be kept alive. The reply is buffered and sent to the
 harness when released (or at once in `free` mode), not token by token. `--script` and `--upstream` are exclusive.
 
+### ip: the inverse pi (`dual/`, art)
+
+`dual/ip.mjs` is a terminal program built from pi's own exported components (editor, message and
+tool-call boxes) that sits in the harness's chair of the seat server. Run pi on the left, ip on the
+right: the prompt you type in pi lands in ip as if a model had said it; you answer in ip with text
+(`hello`), calls (`/read notes.txt`, `!wc -l notes.txt`, `/edit {"path":..,"edits":[..]}`), Enter queues,
+ctrl+s (or Enter on an empty line) sends; pi runs the tools and the results appear in ip. `/system`,
+`/tools`, `/raw` show the system prompt, tool definitions and last request JSON. Nothing is vendored;
+loopback only; if the web page answers first, ip shows that reply instead.
+
+```
+cd dual && npm install                 # pins pi 0.73.1; node_modules is gitignored
+uv run tix seat serve                  # terminal 0
+node dual/ip.mjs                       # terminal 2 (right); --url=http://127.0.0.1:PORT or IP_URL
+# terminal 1 (left): the pi command printed by `uv run tix seat pi-config`
+```
+Tests: `cd dual && npm test` (argument parsing); `tests/test_dual.py` is the pty smoke test, run with
+`TIX_SEAT_PI=<pi> TIX_DUAL_NODE=$(which node)`.
+
 ## Sources
 
 | source | what | sessions as |
