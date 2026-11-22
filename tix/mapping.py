@@ -61,8 +61,102 @@ def _projects(A):
     return projects
 
 
-def remap(con: sqlite3.Connection, recent_days: int | None = None) -> Counter:
-    """Recompute project mapping. recent_days: only sessions unmapped or active in that window (fast path)."""
+HOME_ALIASES = ("/home/claude/", "/home/c/", "/home/s/")  # the same tree on S's other hosts
+
+
+def canon(path: str, home: str | None = None) -> str:
+    """Rewrite another host's home prefix to this host's, so one rule set covers every host."""
+    home = (home or str(Path.home())).rstrip("/") + "/"
+    for h in HOME_ALIASES:
+        if path.startswith(h):
+            return home + path[len(h) :]
+    return path
+
+
+def worktree_parents(code_dir: str) -> dict[str, str]:
+    """{worktree dir name: main repo dir name} for linked git worktrees directly under code_dir."""
+    out = {}
+    try:
+        names = os.listdir(code_dir)
+    except OSError:
+        return out
+    for n in names:
+        g = os.path.join(code_dir, n, ".git")
+        if not os.path.isfile(g):
+            continue
+        try:
+            with open(g, encoding="utf-8", errors="replace") as f:
+                m = re.match(r"gitdir: (.+)/\.git/worktrees/", f.read())
+        except OSError:
+            continue
+        if m:
+            out[n] = os.path.basename(m.group(1))
+    return out
+
+
+def dir_project(name: str, alias_all: dict, norm, parents: dict[str, str]) -> str | None:
+    """Project for a checkout-like directory name: exact alias, its worktree parent, or the
+    longest alias (4+ chars) it extends with a dash ("prim-gw" -> the project owning "prim")."""
+    seen = set()
+    while name and name not in seen:
+        seen.add(name)
+        n = norm(name)
+        if n in alias_all:
+            return alias_all[n]
+        best = None
+        for k, v in alias_all.items():
+            if len(k) >= 4 and n.startswith(k + "-") and (best is None or len(k) > len(best[0])):
+                best = (k, v)
+        if best:
+            return best[1]
+        name = parents.get(name, "")
+    return None
+
+
+def report_links(vault: Path, slugs) -> dict[str, str]:
+    """{report slug: project} from project notes that link to reports/<slug>."""
+    votes: dict[str, Counter] = {}
+    for sl in slugs:
+        for p in [vault / "projects" / f"{sl}.md", *sorted((vault / "projects" / sl).glob("*.md"))]:
+            try:
+                text = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for r in set(re.findall(r"reports/([A-Za-z0-9_.-]+)", text)):
+                votes.setdefault(r.removesuffix(".md"), Counter())[sl] += 1
+    return {r: c.most_common(1)[0][0] for r, c in votes.items() if len(c) == 1}
+
+
+def path_votes(paths, vault: str, code_dirs, alias_all, norm, parents, reports, ideas) -> dict:
+    """Evidence the vault Mapper does not use: worktrees and dash-suffixed checkouts, report
+    folders, idea notes. Returns {how: Counter(slug -> touches)}."""
+    out = {"worktree": Counter(), "report": Counter(), "idea": Counter()}
+    for path, n in paths.items():
+        for cd in code_dirs:
+            if path.startswith(cd + "/"):
+                sl = dir_project(path[len(cd) + 1 :].split("/", 1)[0], alias_all, norm, parents)
+                if sl:
+                    out["worktree"][sl] += n
+                break
+        m = re.match(re.escape(vault) + r"/(reports|ideas)/([A-Za-z0-9_.-]+)", path)
+        if not m:
+            continue
+        name = m.group(2).removesuffix(".md")
+        if m.group(1) == "ideas":
+            if name in ideas:
+                out["idea"][name] += n
+        else:
+            sl = reports.get(name) or dir_project(name, alias_all, norm, {})
+            if sl:
+                out["report"][sl] += n
+    return out
+
+
+def remap(con: sqlite3.Connection, recent_days: int | None = None, dry: bool = False):
+    """Recompute project mapping. recent_days: only sessions unmapped or active in that window (fast path).
+
+    dry: change nothing and return [(sid, old_project, old_how, new_project, new_how)] for rows that differ.
+    """
     A = _load_activity()
     projects = _projects(A)
     checkouts = {}
@@ -80,8 +174,28 @@ def remap(con: sqlite3.Connection, recent_days: int | None = None) -> Counter:
         re.I,
     )
 
-    def mentioned(sid: str) -> str | None:
+    vault = str(VAULT).rstrip("/")
+    home = str(Path.home())
+    code_dirs = [f"{home}/code"]
+    parents = worktree_parents(code_dirs[0])
+    reports = report_links(VAULT, projects)
+    ideas = {os.path.basename(p)[:-3] for p in glob.glob(f"{VAULT}/ideas/*.md")}
+    short = {k: v for k, v in mapper.alias_all.items() if len(k) == 4}
+    title_re = (
+        re.compile(r"(?<![\w-])(" + "|".join(map(re.escape, short)) + r")(?![\w])", re.I)
+        if short
+        else None
+    )
+
+    def mentioned(sid: str, title: str | None) -> str | None:
         cnt = Counter()
+        # The title is the densest statement of what a session is about: weigh it like three mentions,
+        # and let 4-letter aliases ("prim") count there, where they are too noisy in running text.
+        for m in name_re.findall(title or ""):
+            cnt[names[A.norm(m)]] += 3
+        if title_re:
+            for m in title_re.findall(title or ""):
+                cnt[short[A.norm(m)]] += 3
         for (t,) in con.execute("SELECT text FROM messages WHERE sid=? AND +owner=1", (sid,)):
             for m in name_re.findall(t or ""):
                 cnt[names[A.norm(m)]] += 1
@@ -93,7 +207,7 @@ def remap(con: sqlite3.Connection, recent_days: int | None = None) -> Counter:
         return None
 
     stats: Counter = Counter()
-    q = "SELECT sid, cwd, paths, hint FROM sessions"
+    q = "SELECT sid, cwd, paths, hint, title, project, map_how FROM sessions"
     args: tuple = ()
     if recent_days is not None:
         cut = (dt.datetime.now(dt.UTC) - dt.timedelta(days=recent_days)).strftime(
@@ -103,21 +217,46 @@ def remap(con: sqlite3.Connection, recent_days: int | None = None) -> Counter:
         args = (cut,)
     rows = con.execute(q, args).fetchall()
     updates = []
-    for sid, cwd, paths, hint in rows:
-        cwd = (cwd or "").replace("/home/claude/", "/home/s/")
-        how, slug = mapper.map({"cwd": cwd, "paths": Counter(json.loads(paths or "{}"))})
+    changes = []
+    for sid, cwd, paths, hint, title, old_slug, old_how in rows:
+        cwd = canon(cwd or "")
+        touched = Counter()
+        for k, v in json.loads(paths or "{}").items():
+            touched[canon(k)] += v
+        how, slug = mapper.map({"cwd": cwd, "paths": touched})
+        if slug is None and how != "denied":
+            # A session started inside a worktree or a dash-suffixed checkout.
+            for cd in code_dirs:
+                if cwd.startswith(cd + "/"):
+                    sl = dir_project(cwd[len(cd) + 1 :].split("/", 1)[0], mapper.alias_all, A.norm, parents)
+                    if sl:
+                        how, slug = "worktree", sl
+            if slug is None:
+                votes = path_votes(touched, vault, code_dirs, mapper.alias_all, A.norm, parents, reports, ideas)
+                for h in ("worktree", "report", "idea"):
+                    if votes[h]:
+                        how, slug = h, votes[h].most_common(1)[0][0]
+                        break
         if slug is None and hint:
             h = A.norm(hint)
             if h in mapper.alias_all:
                 how, slug = "hint", mapper.alias_all[h]
         if slug is None:
-            sl = mentioned(sid)
+            sl = mentioned(sid, title)
             if sl:
                 how, slug = "text", sl
             elif how == "org":
-                slug = "org"
+                # Vault upkeep touches vault files. A chat that touched nothing is about no project.
+                if any(k.startswith(vault + "/") for k in touched):
+                    slug = "org"
+                else:
+                    how = "chat"
         stats[how] += 1
         updates.append((slug, how, sid))
+        if (slug, how) != (old_slug, old_how):
+            changes.append((sid, old_slug, old_how, slug, how))
+    if dry:
+        return changes
     con.executemany("UPDATE sessions SET project=?, map_how=? WHERE sid=?", updates)
     # Subagents inherit their parent's project when they have none of their own.
     con.execute(
