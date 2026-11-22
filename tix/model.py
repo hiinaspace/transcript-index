@@ -139,6 +139,7 @@ def write(con: sqlite3.Connection, s: Session, append_only: bool = False) -> str
     con.execute("DELETE FROM messages WHERE sid=?", (s.sid,))
     con.execute("DELETE FROM usage WHERE sid=?", (s.sid,))
     con.execute("DELETE FROM spans WHERE sid=?", (s.sid,))
+    con.execute("DELETE FROM states WHERE sid=?", (s.sid,))
     tss = [m.ts for m in s.msgs if m.ts]
     if not s.title:
         first = next((m.text for m in s.msgs if m.owner), None) or next(
@@ -194,6 +195,9 @@ def write(con: sqlite3.Connection, s: Session, append_only: bool = False) -> str
             for x in sorted(s.spans, key=lambda x: (x.t0, x.t1, x.kind, x.name or "", x.ref or ""))
         ],
     )
+    from .states import rebuild_session
+
+    rebuild_session(con, s.sid)
     # A usage key already owned by another session (e.g. a resumed Claude Code
     # session that copied earlier turns) keeps its first owner.
     con.executemany(

@@ -9,6 +9,8 @@ tix search PHRASE [--service S] [--owner] [--no-tools] [--since DATE] [-n 20]
 tix words  [--since DATE] [--project P] [--service S] [--jsonl]
 tix util [--days 7 | --since T] [--until T] [--project P] [--session SID] [--by thread|session|project]
          [--min-wall MIN] [--long-wait MIN] [--json]     wall-time split per thread (needs spans)
+tix states [--rebuild [--days N]]   materialized per-thread state partition (table `states`)
+tix serve [--host H] [--port P]    local zoomable Gantt viewer
 tix stats
 tix sql "SELECT ..."
 """
@@ -96,6 +98,21 @@ def cmd_util(a):
     rc = util.run(a, con)
     if rc:
         sys.exit(rc)
+
+
+def cmd_states(a):
+    from . import states
+
+    con = db.connect(a.db, readonly=not a.rebuild)
+    rc = states.cmd_states(a, con)
+    if rc:
+        sys.exit(rc)
+
+
+def cmd_serve(a):
+    from . import serve
+
+    serve.main(a.db, a.host, a.port)
 
 
 GROUPS = report.GROUPS
@@ -665,6 +682,18 @@ def main(argv=None):
     s.add_argument("--trace", metavar="OUT.json", help="write a Chrome/Perfetto trace of raw spans")
     s.add_argument("--trace-max-events", type=int, default=300_000)
     s.set_defaults(f=cmd_util)
+
+    s = sub.add_parser(
+        "states", help="the materialized per-thread state partition (table `states`)"
+    )
+    s.add_argument("--rebuild", action="store_true", help="recompute from spans")
+    s.add_argument("--days", type=int, help="with --rebuild: only sessions that ended in the last N days")
+    s.set_defaults(f=cmd_states)
+
+    s = sub.add_parser("serve", help="local web viewer: zoomable Gantt over the states table")
+    s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--port", type=int, default=8765)
+    s.set_defaults(f=cmd_serve)
 
     s = sub.add_parser("remap", help="recompute session -> vault project mapping")
     s.add_argument("--days", type=int, help="only sessions unmapped or active in the last N days")

@@ -24,6 +24,8 @@ uv run tix words --days 7 --project org-web      # S's own typed words
 uv run tix util --days 7 --min-wall 5            # where each thread's wall time went
 uv run tix util --by project --days 30 --json
 uv run tix ingest --respan                       # re-parse live logs to backfill spans
+uv run tix states --rebuild [--days N]          # materialize the per-thread state partition
+uv run tix serve [--host 127.0.0.1] [--port 8765]   # zoomable live Gantt in the browser
 uv run tix stats
 uv run tix sql "select ..."
 ```
@@ -127,6 +129,65 @@ first expandable row.
 Hours, everywhere on the page: active = inference, tool, background wait. **Wall hours** (next to
 the project name) is the union of the project's threads in those states; **agent-hours** (hover) is
 the sum over threads. Waiting on S, parked time, and waiting on a subagent never count.
+
+## Live viewer (`tix serve`)
+
+`uv run tix serve` serves a local page (default http://127.0.0.1:8765/) over the `states` table. It
+opens on the last 7 days. The wheel zooms around the cursor, dragging pans, double-click zooms to a
+day, 1d/7d/30d/90d/all buttons set the window, shift+wheel scrolls the page. The filter box takes a
+project name (exact match, from the list) or free text (every word must appear in a message, same FTS
+index as `tix search`, or the phrase in a title), plus `svc:codex`. Click a date label to sort rows
+by that day (Esc clears), click a row with subagents to expand them. The view (window, filter, day,
+expanded rows) lives in the URL hash: `#t0=EPOCH&t1=EPOCH&f=TEXT&day=YYYY-MM-DD&x=SID,SID`
+(`#range=7d|30d|all` also works). Times are America/Denver; there is no idle-collapsing axis.
+The page loads nothing from the network and vendors no library. Bind a non-loopback `--host` only on
+a trusted LAN: there is no authentication and the page shows session titles.
+
+### The `states` table
+
+`states(sid, t0, t1, state, name, wlen)`, epoch seconds, indexed on `t0`, `t1` and `(sid, t0)`. It is
+the exclusive partition `tix util` computes, per thread, over the session's whole lifetime, `gap`
+included. `state` is inference, tool, subagent, wait_background, wait_s, wait_other, harness or gap.
+Waiting on S is one state, `wait_s`, with `wlen` the full length of that wait, so short/long is a
+query-time split (`wlen > 1800` is parked). It is rewritten per session whenever the session's spans
+are (ingest), and `tix states --rebuild [--days N]` backfills it. Rollups are plain SQL:
+
+```
+-- hours per state per day, parked split at 30 minutes
+SELECT date(t0, 'unixepoch', '-7 hours') AS day,
+       CASE WHEN state = 'wait_s' AND wlen > 1800 THEN 'park' ELSE state END AS k,
+       round(sum(t1 - t0) / 3600.0, 1) AS hours
+FROM states WHERE state != 'gap' GROUP BY day, k;
+```
+
+(A state crossing midnight is counted on its start day there; the server clips to bins exactly.)
+A differential test checks that SQL bins over `states` sum to `util.partition` + `buckets`.
+
+### Endpoints
+
+All GET, JSON, read-only; parameters are validated and bound, nothing takes SQL. Bad input gives 400
+`{"error": ...}`; unexpected failures give 500 `{"error": "internal error"}` with details on the
+server's stderr only. Filters on all three: `project=` (root session's project, `(no project)` for
+none), `service=` (comma list), `q=`; `long=` minutes (default 30) sets the parked split.
+
+- `/api/meta`: `{min, max, projects, services, tz}`.
+- `/api/bins?t0&t1&n`: `n` equal bins (1..2000) of `[t0, t1]`. `series[state][i]` is the mean number
+  of threads in that state in bin i (states: inference, tool, subagent, wait_background, wait_s, park,
+  wait_other, harness; all-zero series omitted); `tokens` has uncached `input`, `cache_read`,
+  `cache_write` and `output` summed from `usage` per bin. Sum of a series times the bin width is
+  thread-seconds, identical for any `n`.
+- `/api/rows?t0&t1&width[&max_rows]`: project groups (wall = union of active time, agent = sum;
+  active means inference, tool, wait_background, as in `tix util --gantt`) with one row per root session,
+  `{sid, title, svc, kind, wall, agent, nsub, iv, sub}`. `iv` rectangles are `[a, b, state index(, name)]`,
+  seconds relative to the response's `t0`; `sub` is a strip of how many subagents are active per column.
+  Sessions with under 2 min of own active time and no subagents, and roots beyond the row limit
+  (30 per project, `max_rows` total, default 120), merge into one `agg` row per project. `mode` is
+  `raw` (true states, when at most 3000 and under 30 s per pixel) or `cols` (one dominant state per
+  2-pixel column, shrinking until under 6000 rectangles).
+- `/api/children?roots=SID,SID&t0&t1&width`: subagent rows of the given roots, fetched on expand.
+
+Responses are gzip-compressed when the client allows it and cached by (query, db file stamp).
+Not done: a "hide idle" axis.
 
 ### Perfetto trace (`tix util --trace OUT.json`)
 

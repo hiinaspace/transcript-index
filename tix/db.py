@@ -71,6 +71,15 @@ CREATE TABLE IF NOT EXISTS spans(
 );
 CREATE INDEX IF NOT EXISTS spans_sid ON spans(sid, t0);
 CREATE INDEX IF NOT EXISTS spans_t0 ON spans(t0);
+-- The exclusive partition of each thread's lifetime (see tix/states.py), epoch seconds.
+-- wait_s is one state; wlen is the full length of the wait, so short/long is a query-time split.
+CREATE TABLE IF NOT EXISTS states(
+  sid TEXT NOT NULL, t0 REAL NOT NULL, t1 REAL NOT NULL,
+  state TEXT NOT NULL, name TEXT, wlen REAL
+);
+CREATE INDEX IF NOT EXISTS states_t0 ON states(t0);
+CREATE INDEX IF NOT EXISTS states_t1 ON states(t1);
+CREATE INDEX IF NOT EXISTS states_sid ON states(sid, t0);
 CREATE TABLE IF NOT EXISTS quota(
   at TEXT PRIMARY KEY,        -- reading time (UTC iso)
   week_all REAL, week_fable REAL,   -- % of weekly bars
@@ -118,4 +127,5 @@ def drop_session(con: sqlite3.Connection, sid: str) -> None:
     con.execute("DELETE FROM messages WHERE sid=?", (sid,))
     con.execute("DELETE FROM usage WHERE sid=?", (sid,))
     con.execute("DELETE FROM spans WHERE sid=?", (sid,))
+    con.execute("DELETE FROM states WHERE sid=?", (sid,))
     con.execute("DELETE FROM sessions WHERE sid=?", (sid,))
