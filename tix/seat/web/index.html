@@ -153,6 +153,11 @@ section.composer .ch2 { position: sticky; top: 0; background: var(--panel); padd
 .tag.edit { color: var(--new-line); border-color: var(--new-line); }
 details.notes { margin-top: 6px; font-size: 12px; color: var(--muted); } details.notes li { margin: 2px 0; }
 #hsplit { display: none; }
+#turnlist li.sidegrp > button { padding: 1px 8px; color: var(--muted); font-size: 12px; }
+#turnlist li.sidegrp .l1 { gap: 6px; } #turnlist li.sidegrp .caret { width: 10px; display: inline-block; }
+#turnlist li.side { padding-left: 14px; } #turnlist li.side button { padding: 1px 8px; font-size: 12px; color: var(--muted); }
+#turnlist li.side .l2 { padding-left: 14px; font-size: 11px; }
+.sidenote { color: var(--muted); font-size: 12px; margin-top: 4px; }
 .waiting-line { display: flex; gap: 8px; align-items: center; color: var(--muted); margin: 14px 0; }
 
 @media (max-width: 1099px) {
@@ -162,6 +167,7 @@ details.notes { margin-top: 6px; font-size: 12px; color: var(--muted); } details
   #turnlist { display: flex; overflow-x: auto; padding: 4px 8px; flex: 1; min-width: 0; }
   #turnlist li { flex: none; max-width: 190px; }
   #turnlist li button { width: auto; margin: 0; }
+  #turnlist li.side { padding-left: 0; }
   #conv { margin: 4px 8px; width: auto; max-width: 45%; }
   .modebar { margin: 4px 8px; }
   #conn { flex-basis: 100%; padding: 2px 8px; }
@@ -266,13 +272,15 @@ async function onTurns(turns) {
   }
   $("#empty").hidden = turns.length > 0;
   $("#app").hidden = turns.length === 0;
-  const waiting = turns.filter((t) => t.state === "waiting");
+  const waiting = turns.filter((t) => t.state === "waiting" && !isSide(t));   // side calls never steal focus
   document.title = waiting.length ? `● #${waiting[waiting.length - 1].id} waiting, Seat` : "Seat";
   if (!turns.length) return;
-  const last = turns[turns.length - 1].id;
+  const mains = turns.filter((t) => !isSide(t));
+  const last = (mains.length ? mains : turns)[(mains.length ? mains : turns).length - 1].id;
   let target = S.sel;
   if (S.follow || target == null) target = waiting.length ? waiting[waiting.length - 1].id : last;
   renderTimeline();
+  renderModeBar();
   await select(target, false);
 }
 async function getDetail(id) {
@@ -283,7 +291,7 @@ async function getDetail(id) {
 // ---- selection and rendering
 let shown = null;   // {id, state} of what the panes currently show
 async function select(id, user) {
-  if (user) S.follow = id === S.turns[S.turns.length - 1].id || S.turns.some((t) => t.id === id && t.state === "waiting");
+  if (user) S.follow = id === S.turns[S.turns.length - 1].id || S.turns.some((t) => t.id === id && t.state === "waiting" && !isSide(t));
   S.sel = id;
   renderTimeline();
   const t = await getDetail(id);
@@ -298,11 +306,27 @@ async function select(id, user) {
   if (newComposer) renderComposer(t);
 }
 const PHASE_LABEL = { request_hold: "request held", streaming: "model replying", reply_hold: "reply held", upstream_error: "upstream error" };
-const SRC_SHORT = { model: "model", "model-edited": "model, edited", human: "by hand", error: "upstream error" };
-const SRC_LONG = { model: "from the model, unchanged", "model-edited": "from the model, edited by you", human: "answered by hand", error: "upstream error passed on" };
+const SRC_SHORT = { model: "model", "model-edited": "model, edited", human: "by hand", error: "upstream error", auto: "automatic" };
+const SRC_LONG = { model: "from the model, unchanged", "model-edited": "from the model, edited by you", human: "answered by hand", error: "upstream error passed on", auto: "answered automatically with a minimal reply" };
+const SIDE_LABEL = { auto: "side calls: auto", hold: "side calls: hold", model: "side calls: model" };
+const kindLabel = (k) => String(k || "side").replace(/_/g, " ");
+const isSide = (t) => t.role === "side";
+const needsYou = () => S.turns.filter((t) => t.state === "waiting" && !isSide(t));
+function turnItem(t, convs, idx, cls) {
+  return h("li", { class: (t.id === S.sel ? "sel " : "") + (cls || "") },
+    h("button", { onclick: () => select(t.id, true), title: `${t.n_messages} messages, about ${t.approx_tokens} tokens` },
+      h("div", { class: "l1" }, h("span", { class: "dot " + t.state }), h("b", {}, "#" + t.id),
+        isSide(t) ? h("span", {}, kindLabel(t.side && t.side.kind)) : h("span", { class: "muted" }, fmtT(t.created)),
+        !isSide(t) && convs.length > 1 && h("span", { class: "ctag" }, "T" + idx.get(t.conv)),
+        t.role === "subagent" && h("span", { class: "ctag" }, "subagent" + (t.parent && idx.get(t.parent) ? " of T" + idx.get(t.parent) : ""))),
+      h("div", { class: "l2" }, t.state === "waiting" ? (PHASE_LABEL[t.phase] || "waiting for you") : t.state === "abandoned" ? "harness hung up"
+        : "replied: " + t.reply + (t.source && t.source !== "human" ? " (" + SRC_SHORT[t.source] + ")" : ""))));
+}
+S.openSides = S.openSides || new Set();
 function renderTimeline() {
   const ol = $("#turnlist");
-  const convs = [...new Map(S.turns.map((t) => [t.conv, t.conv_label])).entries()];
+  // threads are real conversations only; side calls hang under the thread they belong to
+  const convs = [...new Map(S.turns.filter((t) => !isSide(t)).map((t) => [t.conv, t.conv_label])).entries()];
   const sel = $("#conv");
   sel.hidden = convs.length < 2;
   if (convs.length >= 2) {
@@ -311,12 +335,25 @@ function renderTimeline() {
     sel.value = S.conv;
   } else S.conv = "";
   const idx = new Map(convs.map(([k], i) => [k, i + 1]));
-  ol.replaceChildren(...S.turns.filter((t) => !S.conv || t.conv === S.conv).map((t) => h("li", { class: t.id === S.sel ? "sel" : "" },
-    h("button", { onclick: () => select(t.id, true), title: `${t.n_messages} messages, about ${t.approx_tokens} tokens` },
-      h("div", { class: "l1" }, h("span", { class: "dot " + t.state }), h("b", {}, "#" + t.id),
-        h("span", { class: "muted" }, fmtT(t.created)), convs.length > 1 && h("span", { class: "ctag" }, "T" + idx.get(t.conv))),
-      h("div", { class: "l2" }, t.state === "waiting" ? (PHASE_LABEL[t.phase] || "waiting for you") : t.state === "abandoned" ? "harness hung up"
-        : "replied: " + t.reply + (t.source && t.source !== "human" ? " (" + SRC_SHORT[t.source] + ")" : ""))))));
+  const shown = S.turns.filter((t) => !S.conv || (isSide(t) ? t.parent === S.conv : t.conv === S.conv));
+  const rows = [];
+  for (let i = 0; i < shown.length; i++) {
+    const t = shown[i];
+    if (!isSide(t)) { rows.push(turnItem(t, convs, idx)); continue; }
+    const run = [t];
+    while (i + 1 < shown.length && isSide(shown[i + 1]) && shown[i + 1].parent === t.parent) run.push(shown[++i]);
+    const gid = run[0].id, open = S.openSides.has(gid) || run.some((x) => x.id === S.sel);
+    const wait = run.filter((x) => x.state === "waiting").length;
+    const kinds = [...new Set(run.map((x) => kindLabel(x.side && x.side.kind)))].join(", ");
+    rows.push(h("li", { class: "sidegrp" },
+      h("button", { "aria-expanded": open, title: "calls the harness made on its own", onclick: () => { S.openSides.has(gid) ? S.openSides.delete(gid) : S.openSides.add(gid); renderTimeline(); } },
+        h("div", { class: "l1" }, h("span", { class: "caret" }, open ? "\u25be" : "\u25b8"), wait > 0 && h("span", { class: "dot waiting" }),
+          h("span", {}, `side ${run.length > 1 ? run.length + " calls" : "call"}: ${kinds}`),
+          !S.conv && convs.length > 1 && t.parent ? h("span", { class: "ctag" }, "T" + (idx.get(t.parent) || "?")) : null,
+          wait > 0 && h("span", { class: "ctag" }, wait + " waiting")))));
+    if (open) run.forEach((x) => rows.push(turnItem(x, convs, idx, "side")));
+  }
+  ol.replaceChildren(...rows);
 }
 
 function setKids(el, ...kids) { el.replaceChildren(...kids.flat().filter((k) => k != null && k !== false)); }
@@ -394,6 +431,7 @@ function clientSizes(req) {
   const msgs = req.messages.reduce((n, m) => n + (m.text || "").length + (m.tool_calls || []).reduce((k, c) => k + c.name.length + String(c.arguments).length, 0), 0);
   return { system_chars: sys, tools_chars: tools, messages_chars: msgs, body_bytes: 0, approx_tokens: Math.ceil((sys + tools + msgs) / 4) };
 }
+function firstOf(thread) { const f = S.turns.find((x) => x.conv === thread && !isSide(x)); return f ? f.id : "?"; }
 function renderMain(t, scroll) {
   const u = t.upstream, sentView = !!u && S.view === "sent";
   const up = u && (u.sent || u);
@@ -406,10 +444,13 @@ function renderMain(t, scroll) {
   const setView = (v) => { S.view = v; select(S.sel, false); };
   const head = h("div", { class: "head" },
     h("div", { class: "row" }, h("span", { class: "title" }, "Turn #" + t.id), h("span", { class: "muted" }, fmtT(t.created)),
+      isSide(t) && h("span", { class: "tag" }, "side call: " + kindLabel(t.side && t.side.kind)),
+      t.role === "subagent" && h("span", { class: "tag" }, "subagent"),
       h("span", { class: "muted" }, sentView ? `to ${u.url}, model "${u.model}", openai-chat` : `model "${req.model}", ${req.wire}`),
       h("span", { class: "seg" },
         h("button", { "aria-pressed": !S.raw, onclick: () => { S.raw = false; select(S.sel, false); } }, "Structured"),
         h("button", { "aria-pressed": S.raw, onclick: () => { S.raw = true; select(S.sel, false); } }, "Raw"))),
+    isSide(t) && h("div", { class: "sidenote" }, `The harness made this call itself; you did not type it. ${t.parent ? "It belongs to the thread that begins at turn #" + firstOf(t.parent) + "." : "It has no thread yet."} Recognized by ${t.side && t.side.why}.`),
     u && h("div", { class: "row2" },
       h("span", { class: "seg" },
         h("button", { "aria-pressed": !sentView, onclick: () => setView("received") }, "Received from harness"),
@@ -512,7 +553,7 @@ function renderManual(t) {
   const host = $("#composer");
   const waiting = t.state === "waiting";
   if (!waiting) {
-    const r = t.reply, wt = S.turns.filter((x) => x.state === "waiting");
+    const r = t.reply, wt = needsYou();
     setKids(host, h("div", { class: "ch2" }, h("h2", {}, t.state === "abandoned" ? "Abandoned" : "Reply you gave"),
         t.source && h("span", { class: "tag" + (t.source === "model-edited" ? " edit" : "") }, SRC_LONG[t.source])),
       t.state === "abandoned" && h("div", { class: "muted" }, "The harness hung up before an answer arrived."),
@@ -702,13 +743,20 @@ function renderUpstream(t) {
 // ---- break mode (only with an upstream)
 function renderModeBar() {
   const bar = $("#modebar"), i = S.info;
-  if (!i || !i.upstream) { bar.hidden = true; return; }
+  const sides = i && i.sides && S.turns.some((t) => t.wire === "openai-responses");
+  if (!i || (!i.upstream && !sides)) { bar.hidden = true; return; }
+  const key = JSON.stringify([i.mode, i.pattern, i.side, !!sides]);
+  if (!bar.hidden && bar.dataset.k === key) return;      // do not rebuild a select the user may have open
+  bar.dataset.k = key;
   bar.hidden = false;
   const LABEL = { all: "break: all", reply: "break: replies", tool: "break: tool calls", free: "no breaks" };
   const post = () => api("/api/mode", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: i.mode, pattern: i.pattern }) }).catch(() => {});
-  setKids(bar, h("select", { "aria-label": "break mode", onchange: (e) => { i.mode = e.target.value; renderModeBar(); post(); } },
+  const postSide = () => api("/api/side", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ policy: i.side }) }).catch(() => {});
+  setKids(bar, i.upstream && h("select", { "aria-label": "break mode", onchange: (e) => { i.mode = e.target.value; renderModeBar(); post(); } },
       Object.keys(i.modes).map((m) => h("option", { value: m, selected: i.mode === m }, LABEL[m] || m))),
-    i.mode === "tool" && h("input", { type: "text", value: i.pattern, placeholder: "tool name, e.g. bash*", "aria-label": "tool name pattern", spellcheck: "false", onchange: (e) => { i.pattern = e.target.value; post(); } }));
+    i.upstream && i.mode === "tool" && h("input", { type: "text", value: i.pattern, placeholder: "tool name, e.g. bash*", "aria-label": "tool name pattern", spellcheck: "false", onchange: (e) => { i.pattern = e.target.value; post(); } }),
+    sides && h("select", { "aria-label": "side calls", title: "calls the harness makes on its own, such as a thread title", onchange: (e) => { i.side = e.target.value; postSide(); } },
+      i.sides.map((m) => h("option", { value: m, selected: i.side === m }, SIDE_LABEL[m] || m))));
 }
 document.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing && composerCtx && $("#composer").contains(document.activeElement)) {

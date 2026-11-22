@@ -16,6 +16,7 @@ Page API (same-origin JSON, Host and Origin checked):
   POST /api/turn/N/resend     go back to the request hold
   POST /api/turn/N/stop       stop the upstream stream, holding what has arrived
   POST /api/mode              {mode, pattern}
+  POST /api/side              {policy}  what to do with side requests (hold, auto, model; see side.py)
 Loopback only by default; Host must be a loopback name (DNS-rebinding guard, same as tix serve).
 """
 
@@ -33,7 +34,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from ..serve import allowed_hosts, host_name
-from . import passthrough, upstream
+from . import passthrough, side, upstream
 from . import store as store_mod
 from . import wire_openai as wire
 from . import wire_responses
@@ -122,7 +123,8 @@ def clean_reply(d) -> dict:
 
 class Seat:
     def __init__(self, *, model="seat", port=0, answer_timeout=3600.0, config_dir="",
-                 allow_hosts=(), bind="127.0.0.1", log=None, upstream_cfg=None, mode="all", pattern=""):
+                 allow_hosts=(), bind="127.0.0.1", log=None, upstream_cfg=None, mode="all", pattern="",
+                 side_policy=None):
         self.store = store_mod.Store()
         self.model = model
         self.port = port
@@ -134,6 +136,18 @@ class Seat:
         self.boot = uuid.uuid4().hex[:8]
         self.upstream = upstream_cfg
         self._mode = (mode, pattern)
+        self._side = side_policy or side.default_policy(bool(upstream_cfg))
+        if self._side not in side.POLICIES or (self._side == "model" and not upstream_cfg):
+            raise BadReply("side policy must be hold or auto, or model with --upstream")
+
+    def side_policy(self) -> str:
+        return self._side
+
+    def set_side(self, policy: str) -> None:
+        if policy not in side.POLICIES or (policy == "model" and not self.upstream):
+            raise BadReply("side policy must be hold or auto, or model with --upstream")
+        self._side = policy
+        self.store.touch()
 
     def mode(self) -> tuple[str, str]:
         return self._mode
@@ -149,7 +163,8 @@ class Seat:
                f"PI_TELEMETRY=0 pi --provider seat --model {self.model}") if self.config_dir else ""
         return {"model": self.model, "port": self.port, "boot": self.boot, "config_dir": self.config_dir,
                 "pi_command": cmd, "upstream": self.upstream.info() if self.upstream else None,
-                "mode": self._mode[0], "pattern": self._mode[1], "modes": upstream.MODE_HELP}
+                "mode": self._mode[0], "pattern": self._mode[1], "modes": upstream.MODE_HELP,
+                "side": self._side, "sides": [p for p in side.POLICIES if p != "model" or self.upstream]}
 
 
 class ScriptAnswerer(threading.Thread):
@@ -167,6 +182,8 @@ class ScriptAnswerer(threading.Thread):
         while not self.seat.stop.is_set():
             version, _ = st.wait_version(version, 0.2)
             for tid in st.waiting_ids():
+                if (st.get(tid) or {}).get("side") and self.seat.side_policy() != "hold":
+                    continue          # the handler answers side requests itself
                 if self.used < len(self.replies):
                     r = self.replies[self.used]
                     self.used += 1
@@ -267,7 +284,7 @@ def make_handler(seat: Seat):
             try:
                 if path in WIRES:
                     return self._model_call(WIRES[path])
-                if path == "/api/mode" or (path.startswith("/api/turn/") and path.rsplit("/", 1)[1] in ENDPOINTS):
+                if path in ("/api/mode", "/api/side") or (path.startswith("/api/turn/") and path.rsplit("/", 1)[1] in ENDPOINTS):
                     return self._page_action(path)
                 seat.log(f"seat: unhandled POST {path}")
                 self._json(404, {"error": "not found"})
@@ -288,6 +305,9 @@ def make_handler(seat: Seat):
                 data = json.loads(raw or b"{}")
                 if not isinstance(data, dict):
                     raise BadReply("body must be an object")
+                if path == "/api/side":
+                    seat.set_side(str(data.get("policy", "")))
+                    return self._json(200, {"ok": True})
                 if path == "/api/mode":
                     seat.set_mode(str(data.get("mode", "")), str(data.get("pattern", "")))
                     return self._json(200, {"ok": True})
@@ -326,6 +346,7 @@ def make_handler(seat: Seat):
             except (wire_openai_BadRequest, OSError, ValueError) as e:
                 return self._json(400, {"error": {"message": str(e), "type": "invalid_request_error"}})
             tid = st.add_turn(req, client=self.client_address[0])
+            is_side = bool(st.get(tid)["side"])
             streaming = wire.wants_stream(req)
             rid = "chatcmpl-seat-" + uuid.uuid4().hex[:12]
             if streaming:
@@ -350,10 +371,18 @@ def make_handler(seat: Seat):
                     self.wfile.flush()
                     last_ka = time.monotonic()
 
+            def auto_answer() -> dict | None:
+                r = side.canned(req, (st.get(tid)["side"] or {}).get("kind", ""))
+                return r if st.answer(tid, r, "auto") else st.get(tid)["reply"]
+
             try:
-                if seat.upstream:
+                policy = seat.side_policy() if is_side else None
+                if policy in ("auto", "model") and not (policy == "model" and seat.upstream):
+                    reply, source = auto_answer(), "auto"
+                elif seat.upstream:
                     try:
-                        reply, source, model_reply = passthrough.run(seat, tid, tick)
+                        reply, source, model_reply = passthrough.run(
+                            seat, tid, tick, "free" if policy == "model" else None)
                     except passthrough.Abort:
                         st.abandon(tid)
                     else:
@@ -368,6 +397,8 @@ def make_handler(seat: Seat):
                         except passthrough.Abort:
                             st.abandon(tid)
                             break
+                        if is_side and seat.side_policy() != "hold":
+                            reply, source = auto_answer(), "auto"
                 if reply is None:
                     if not streaming:
                         self._json(504, {"error": {"message": "seat: no answer"}})
@@ -404,11 +435,12 @@ def start(seat: Seat, host="127.0.0.1", port=0) -> Server:
 
 
 def main(host="127.0.0.1", port=8791, script=None, allow_hosts=(), config_dir="", model="seat",
-         answer_timeout=3600.0, upstream_cfg=None, mode="all", pattern=""):
+         answer_timeout=3600.0, upstream_cfg=None, mode="all", pattern="", side_policy=None):
     if script and upstream_cfg:
         raise SystemExit("tix seat: --script and --upstream are exclusive")
     seat = Seat(model=model, port=port, answer_timeout=answer_timeout, config_dir=config_dir,
-                allow_hosts=allow_hosts, bind=host, upstream_cfg=upstream_cfg, mode=mode, pattern=pattern)
+                allow_hosts=allow_hosts, bind=host, upstream_cfg=upstream_cfg, mode=mode, pattern=pattern,
+                side_policy=side_policy)
     srv = start(seat, host, port)
     if upstream_cfg:
         print(f"tix seat: upstream {upstream_cfg.display()}, break mode {mode!r}", file=sys.stderr)

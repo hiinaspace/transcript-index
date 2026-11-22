@@ -26,6 +26,7 @@ import threading
 import time
 
 WAITING, ANSWERED, ABANDONED = "waiting", "answered", "abandoned"
+ACTIVE_S = 20.0   # a thread counts as active for this long after its latest request
 
 
 def common_prefix(a: list, b: list) -> int:
@@ -109,10 +110,70 @@ class Store:
             self._alias[conv] = thread
         return thread
 
+    # -- side requests: housekeeping calls the harness makes that the user never typed
+    def _is_main(self, tid: int) -> bool:
+        return self._turns[tid - 1]["role"] == "main"
+
+    def _active_main(self, install: str) -> str | None:
+        """The main thread of this installation with the latest activity, if it is active now:
+        it has a request waiting or its latest request is under ACTIVE_S old."""
+        best = None
+        for key, tid in self._last.items():
+            t = self._turns[tid - 1]
+            if t["role"] != "main" or (install and t["install"] and t["install"] != install):
+                continue
+            active = t["state"] == WAITING or self._clock() - t["created"] < ACTIVE_S
+            if active and (best is None or tid > self._last[best]):
+                best = key
+        return best
+
+    def _latest_main(self, install: str) -> str | None:
+        best = None
+        for key, tid in self._last.items():
+            t = self._turns[tid - 1]
+            if t["role"] == "main" and not (install and t["install"] and t["install"] != install) \
+                    and (best is None or tid > self._last[best]):
+                best = key
+        return best
+
+    def _role_of(self, request: dict, thread: str, known: bool) -> tuple[str, dict | None, str | None]:
+        """(role, side, parent thread) for a new turn. Roles: main, subagent, side. A side is what
+        the wire adapter says it is, or, for a kind of request we have no signal for, a request that
+        has no tools, opens a thread we have not seen, is not a user turn and arrives while another
+        thread of the same installation is active."""
+        o = request.get("origin") or {}
+        role, kind, why = o.get("role", "main"), o.get("kind", ""), o.get("why", "")
+        install = o.get("install", "")
+        if role == "main" and not known and request.get("wire") == "openai-responses" \
+                and not o.get("has_tools") and not o.get("user_turn") and self._active_main(install):
+            role, kind, why = "side", "unknown", "no tools, a thread not seen before, while another thread was active"
+        if known and role == "main":       # a thread we took for a side request stays one
+            prev = self._turns[self._last[thread] - 1]
+            if prev["role"] == "side":
+                return "side", prev["side"], prev["parent"]
+        parent = None
+        ref = o.get("parent_ref", "")
+        if ref:
+            parent = self._alias.get(ref) or (ref if ref in self._last else None)
+            if parent and not self._is_main(self._last[parent]):
+                parent = self._turns[self._last[parent] - 1]["parent"]
+        if role == "side" and not parent:
+            parent = self._latest_main(install)
+        return role, ({"kind": kind, "why": why} if role == "side" else None), parent
+
+    def _adopt_orphans(self, thread: str, install: str) -> None:
+        for t in self._turns:
+            if t["role"] == "side" and t["parent"] is None and (not install or not t["install"] or t["install"] == install):
+                t["parent"] = thread
+                t["rev"] += 1
+
     # -- harness side
     def add_turn(self, request: dict, client: str = "") -> int:
         with self._cv:
             thread = self._thread_of(request)
+            known = thread in self._last
+            role, side, parent = self._role_of(request, thread, known)
+            install = (request.get("origin") or {}).get("install", "")
             before = [self._turns[self._last[thread] - 1]] if thread in self._last else []
             prev = before[-1]["request"]["messages"] if before else []
             msgs = request["messages"]
@@ -124,6 +185,10 @@ class Store:
                 "answered_at": None,
                 "request": request,
                 "thread": thread,
+                "role": role,         # main | subagent | side
+                "side": side,         # {kind, why} for a side request
+                "parent": parent,     # thread a side request or subagent belongs to
+                "install": install,
                 "client": client,
                 # messages[new_from:] are new since the previous request; prefix_changed means
                 # earlier history differs from last time (compaction, edit, a new session).
@@ -141,6 +206,8 @@ class Store:
             }
             self._turns.append(turn)
             self._last[thread] = turn["id"]
+            if role == "main":
+                self._adopt_orphans(thread, install)
             self._bump()
             return turn["id"]
 
@@ -266,6 +333,7 @@ class Store:
         last = req["messages"][-1] if req["messages"] else None
         return {
             "id": t["id"], "state": t["state"], "phase": t["phase"], "rev": t["rev"], "source": t["source"],
+            "role": t["role"], "side": t["side"], "parent": t["parent"], "wire": t["request"].get("wire", ""),
             "conv": req_conv(t), "conv_label": t["request"].get("conv_label", ""), "created": t["created"],
             "reply": rs,
             "last_role": last["role"] if last else None,

@@ -62,16 +62,16 @@ def _drain(st, tid, stream, tick):
         return kind, payload, False
 
 
-def run(seat, tid: int, tick):
+def run(seat, tid: int, tick, mode: str | None = None):
     """Drive one turn. Returns (reply, source, model_reply); `source` is one of model, model-edited,
-    human, error. Raises Abort."""
+    human, error. Raises Abort. `mode` overrides the break mode (side requests pass with "free")."""
     st, cfg = seat.store, seat.upstream
     req = st.get(tid)["request"]
     model = cfg.resolve_model()
     body, notes, toolmap = upstream.build_request(req, model)
     st.update(tid, upstream={"url": cfg.display(), "model": model, "body": body,
                              "view": upstream.view_of(body), "notes": notes, "sent": None, "toolmap": toolmap})
-    step = "hold" if upstream.should_hold_request(seat.mode()[0]) else "send"
+    step = "hold" if upstream.should_hold_request(mode or seat.mode()[0]) else "send"
     edited = False
     while True:
         if step == "hold":
@@ -89,7 +89,7 @@ def run(seat, tid: int, tick):
         finally:
             stream.cancel()
         if kind == "error":
-            if seat.mode()[0] == "free":
+            if (mode or seat.mode()[0]) == "free":
                 return _error_reply(payload), "error", None
             st.update(tid, phase="upstream_error", partial={**payload["partial"], "error": payload["message"]})
             a = _wait(st, tid, tick)
@@ -109,8 +109,8 @@ def run(seat, tid: int, tick):
             st.update_upstream(tid, reply_notes=mnotes)
         if stopped:
             st.update_upstream(tid, stopped=True)
-        mode, pattern = seat.mode()
-        if not upstream.should_hold_reply(mode, pattern, mapped):
+        cur, pattern = seat.mode()
+        if not upstream.should_hold_reply(mode or cur, pattern, mapped):
             return mapped, "model", None
         st.update(tid, phase="reply_hold", partial=None, model_reply=mapped)
         a = _wait(st, tid, tick)

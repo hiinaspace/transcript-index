@@ -141,7 +141,7 @@ def cmd_seat(a):
         except ValueError as e:
             raise SystemExit(f"tix seat: {e}") from None
     server.main(a.host, a.port, a.script, a.allow_host, cfg, answer_timeout=a.timeout,
-                upstream_cfg=up, mode=a.break_mode, pattern=a.break_tool)
+                upstream_cfg=up, mode=a.break_mode, pattern=a.break_tool, side_policy=a.side)
 
 
 GROUPS = report.GROUPS
@@ -749,6 +749,10 @@ def main(argv=None):
     x.add_argument("--break", dest="break_mode", choices=["all", "reply", "tool", "free"], default="all",
                    help="all: stop on every request and reply; reply: replies only; tool: replies with a tool call; free: never")
     x.add_argument("--break-tool", default="", metavar="PATTERN", help="with --break tool: only tool names matching this glob")
+    x.add_argument("--side", choices=["hold", "auto", "model"], default=None,
+                   help="what to do with a harness's own housekeeping calls (title, memory consolidation): hold them, "
+                   "answer them with a minimal reply, or send them to the upstream unstopped (default: model with "
+                   "--upstream, else auto)")
     x = ss.add_parser("pi-config", help="write an isolated pi config dir and print the launch command")
     x.add_argument("--dir", help="default: a private dir under the system temp dir")
     x.add_argument("--port", type=int, default=8791)

@@ -75,23 +75,73 @@ def _tools(raw_tools) -> list[dict]:
     return out
 
 
+def _meta(body: dict, headers):
+    """(client_metadata, lower-cased headers, parsed x-codex-turn-metadata) of a request."""
+    meta = body.get("client_metadata") if isinstance(body.get("client_metadata"), dict) else {}
+    lower = {k.lower(): v for k, v in dict(headers).items()}
+    try:
+        tm = json.loads(meta.get("x-codex-turn-metadata") or lower.get("x-codex-turn-metadata") or "{}")
+    except ValueError:
+        tm = {}
+    return meta, lower, tm if isinstance(tm, dict) else {}
+
+
 def _conv(body: dict, headers) -> tuple[str, str, str]:
     """(thread key, label, lane). The key is Codex's thread id, which it keeps for a whole
     conversation across user turns; the lane (agent name and thread source, e.g. a title
     side request) keeps unrelated threads from being merged by the prefix fallback in the store."""
-    meta = body.get("client_metadata") if isinstance(body.get("client_metadata"), dict) else {}
-    lower = {k.lower(): v for k, v in dict(headers).items()}
+    meta, lower, tm = _meta(body, headers)
     key = meta.get("thread_id") or lower.get("thread-id") or body.get("prompt_cache_key") \
         or meta.get("session_id") or lower.get("session-id") or ""
-    label = lane = ""
-    try:
-        tm = json.loads(meta.get("x-codex-turn-metadata") or lower.get("x-codex-turn-metadata") or "{}")
-        bits = [tm.get("agent_name"), tm.get("request_kind"), tm.get("thread_source")]
-        label = " ".join(str(b) for b in bits if b)
-        lane = f"{tm.get('agent_name', '')}|{tm.get('thread_source', '')}"
-    except (ValueError, AttributeError):
-        pass
-    return str(key), label, lane
+    bits = [tm.get("agent_name"), tm.get("request_kind"), tm.get("thread_source")]
+    label = " ".join(str(b) for b in bits if b)
+    return str(key), label, f"{tm.get('agent_name', '')}|{tm.get('thread_source', '')}"
+
+
+def _text(v) -> str:
+    return v.strip() if isinstance(v, str) else ""
+
+
+def origin_of(body: dict, headers) -> dict:
+    """What kind of request this is, from what Codex sends (not from a list of known names).
+
+    role: "main" (a conversation the user is having), "side" (housekeeping the user never sees:
+    a title, memory consolidation, review, ...) or "subagent" (a real agent thread spawned by the
+    multi-agent tool, which does its own work and is shown as its own thread).
+      kind  the string Codex used, shown as is
+      why   which signal said so
+    Signals: the x-openai-subagent header (or client_metadata, or `subagent_kind` in the turn
+    metadata), thread_source other than "user", turn_trigger other than "user", the memgen
+    header, an agent_name below /root. `x-openai-internal-codex-responses-lite` is NOT one: Codex
+    sends it on every request, the user's own included."""
+    meta, lower, tm = _meta(body, headers)
+    sub = _text(lower.get("x-openai-subagent") or meta.get("x-openai-subagent") or tm.get("subagent_kind"))
+    sub = sub.removeprefix("subagent:")
+    source, trigger, agent = _text(tm.get("thread_source")), _text(tm.get("turn_trigger")), _text(tm.get("agent_name"))
+    parent = _text(lower.get("x-codex-parent-thread-id") or meta.get("x-codex-parent-thread-id")
+                   or tm.get("parent_thread_id"))
+    install = _text(tm.get("installation_id") or meta.get("x-codex-installation-id")
+                    or lower.get("x-codex-installation-id"))
+    items = body.get("input") if isinstance(body.get("input"), list) else []
+    has_tools = bool(body.get("tools")) or any(isinstance(i, dict) and i.get("type") == "additional_tools"
+                                               for i in items)
+    role, kind, why = "main", "", ""
+    if sub == "thread_spawn":
+        role, kind, why = "subagent", sub, "x-openai-subagent"
+    elif sub:
+        role, kind, why = "side", sub, "x-openai-subagent"
+    elif source in ("subagent", "thread_spawn"):
+        role, kind, why = "subagent", source, "thread_source"
+    elif source not in ("", "user"):
+        role, kind, why = "side", source, "thread_source"
+    elif trigger not in ("", "user"):
+        role, kind, why = "side", trigger, "turn_trigger"
+    elif _text(lower.get("x-openai-memgen-request")).lower() == "true":
+        role, kind, why = "side", "memgen", "x-openai-memgen-request"
+    elif agent.count("/") > 1:
+        role, kind, why = "subagent", agent, "agent_name"
+    return {"role": role, "kind": kind, "why": why, "parent_ref": parent, "install": install,
+            "has_tools": has_tools, "user_turn": trigger == "user"}
 
 
 def parse_request(body_text: str, headers) -> dict:
@@ -161,6 +211,7 @@ def parse_request(body_text: str, headers) -> dict:
         "conv": conv,
         "conv_label": label,
         "lane": lane,
+        "origin": origin_of(body, headers),
     }
 
 
