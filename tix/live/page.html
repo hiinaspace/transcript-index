@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>tix live</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#14161b;--card:#1b1e25;--card2:#171a20;--ink:#e6e8ee;--ink2:#a4abb9;--mute:#6f7788;--grid:#2a2e38;
+--inference:#4f9dff;--tool:#ff9f43;--subagent:#b48cff;--wait_s:#ff5c8a;--idle:#4a5160;--done:#34c9a6;--hot:#ff6a3d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.4 system-ui,sans-serif}
+header{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--grid);padding:10px 16px;display:flex;gap:22px;align-items:center;flex-wrap:wrap}
+h1{font-size:15px;margin:0;font-weight:600}
+.legend{display:flex;gap:14px;color:var(--ink2);font-size:12px;flex-wrap:wrap}
+.legend i{display:inline-block;width:11px;height:9px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.conn{margin-left:auto;color:var(--mute);font-size:12px;display:flex;align-items:center;gap:6px}
+.conn b{width:8px;height:8px;border-radius:50%;background:#c0453f;display:inline-block}
+.conn.ok b{background:var(--done)}
+#cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(640px,1fr));gap:14px;padding:14px 16px 40px;align-items:start}
+.card{background:var(--card);border:1px solid var(--grid);border-radius:10px;overflow:hidden}
+.card.need{border-color:var(--wait_s);box-shadow:0 0 0 1px #ff5c8a55}
+.card h2{margin:0;padding:9px 14px;font-size:14px;font-weight:600;display:flex;gap:10px;align-items:baseline;border-bottom:1px solid var(--grid);white-space:nowrap}
+.card h2 .sid{color:var(--mute);font-weight:400;font-size:11px;font-family:ui-monospace,monospace}
+.card h2 .age{margin-left:auto;color:var(--mute);font-weight:400;font-size:11px}
+.cols,.lane{display:grid;grid-template-columns:84px 200px minmax(120px,1fr) 92px;column-gap:12px;align-items:center;padding:0 14px}
+.cols{height:22px;color:var(--mute);font-size:11px;background:var(--card2);border-bottom:1px solid var(--grid)}
+.cols .axis{display:flex;justify-content:space-between}
+.cols .sh{text-align:right}
+.lane{height:84px;border-bottom:1px solid #22262e;position:relative}
+.lane:last-child{border-bottom:0}
+.lane.sub{background:var(--card2)}
+.lane.sub::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--subagent)}
+.lane.gone{opacity:.55}
+.mascot{width:84px;height:76px;display:block}
+.who{font-size:12px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.who b{color:var(--ink);font-weight:600}
+.who .arrow{color:var(--subagent)}
+.row2{display:flex;gap:8px;align-items:baseline;margin:3px 0 2px;white-space:nowrap}
+.chip{font-size:10.5px;font-weight:700;letter-spacing:.04em;padding:1px 7px;border-radius:9px;color:#101217;white-space:nowrap}
+.chip.inference{background:var(--inference)}
+.chip.tool{background:var(--tool)}
+.chip.long_tool{background:var(--tool);box-shadow:0 0 0 2px #ff9f4355}
+.chip.very_long_tool{background:var(--hot);box-shadow:0 0 0 2px #ff6a3d66;animation:pulse 1.2s infinite}
+.chip.waiting_on_s{background:var(--wait_s)}
+.chip.idle{background:var(--idle);color:var(--ink2)}
+.chip.ended{background:var(--done)}
+.el{font:600 15px/1 ui-monospace,monospace;font-variant-numeric:tabular-nums}
+.detail{font-size:11.5px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.detail code{font-family:ui-monospace,monospace;color:var(--ink)}
+canvas.strip{width:100%;height:26px;display:block;border-radius:3px;background:#0f1115}
+.share{font-size:11px;color:var(--ink2);text-align:right;line-height:1.25}
+.share .bar{display:flex;height:6px;border-radius:3px;overflow:hidden;background:#0f1115;margin:3px 0 2px}
+.share .bar i{display:block;height:100%}
+.empty{padding:50px 16px;color:var(--mute);text-align:center;grid-column:1/-1;line-height:1.7}
+.empty code{background:#0f1115;padding:1px 6px;border-radius:4px;color:var(--ink2)}
+/* contact sheet */
+#sheet{display:none;padding:16px;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}
+body.sheet #sheet{display:grid}
+body.sheet #cards{display:none}
+.tile{background:var(--card);border:1px solid var(--grid);border-radius:10px;padding:8px;text-align:center}
+.tile canvas{width:100%;aspect-ratio:84/76;display:block}
+.tile .cap{font-size:12px;color:var(--ink2);margin-top:2px}
+.tile .cap b{color:var(--ink)}
+#err{position:fixed;left:0;right:0;bottom:0;background:#5a1d1d;color:#fff;font:12px monospace;padding:6px 10px;display:none;white-space:pre-wrap;z-index:99}
+@keyframes pulse{50%{box-shadow:0 0 0 5px #ff6a3d00}}
+@media (prefers-reduced-motion:reduce){.chip.very_long_tool{animation:none}}
+</style></head><body>
+<header>
+ <h1>tix live</h1>
+ <div class="legend">
+  <span><i style="background:var(--inference)"></i>inference</span>
+  <span><i style="background:var(--tool)"></i>tool</span>
+  <span><i style="background:repeating-linear-gradient(135deg,var(--tool) 0 3px,#8a5416 3px 6px)"></i>long tool</span>
+  <span><i style="background:var(--wait_s)"></i>waiting on S</span>
+  <span><i style="background:var(--idle)"></i>idle</span>
+  <span id="thr"></span>
+ </div>
+ <div class="conn" id="conn"><b></b><span>connecting</span></div>
+</header>
+<div id="cards"></div>
+<div id="sheet"></div>
+<div id="err"></div>
+<script>
+"use strict";
+const $=s=>document.querySelector(s);
+const REDUCED=matchMedia("(prefers-reduced-motion: reduce)").matches;
+const H=new URLSearchParams(location.hash.slice(1));
+const WIN=H.has("win")?parseFloat(H.get("win")):null;
+const SHEET=H.has("sheet"), FIXT=H.has("t")?parseFloat(H.get("t")):null;
+window.onerror=(m,u,l)=>{const e=$("#err");e.style.display="block";e.textContent+=m+" @"+l+"\n"};
+
+/* ---------- palette: same as tix/gantt.py ---------- */
+const COL={inference:"#4f9dff",tool:"#ff9f43",wait:"#ff5c8a",idle:"#4a5160"};
+const LABEL={inference:"INFERENCE",tool:"TOOL",long_tool:"LONG TOOL",very_long_tool:"VERY LONG TOOL",waiting_on_s:"WAITING ON S",idle:"IDLE",ended:"DONE"};
+const MASC={inference:"thinking",tool:"spinning",long_tool:"spinning fast",very_long_tool:"silly",waiting_on_s:"tapping the glass",idle:"asleep",ended:"done"};
+
+/* ---------- mascot (own shapes, drawn each frame) ---------- */
+const TAU=Math.PI*2, W=84, Hh=76;
+function ell(g,x,y,rx,ry,fill,rot){g.beginPath();g.ellipse(x,y,Math.max(.01,rx),Math.max(.01,ry),rot||0,0,TAU);if(fill){g.fillStyle=fill;g.fill()}}
+function ln(g,x1,y1,x2,y2,c,w){g.beginPath();g.moveTo(x1,y1);g.lineTo(x2,y2);g.strokeStyle=c;g.lineWidth=w;g.lineCap="round";g.stroke()}
+function chair(g,th,y0){
+  const hx=40,hy=60+y0,legs=[];
+  for(let k=0;k<5;k++){const a=th+k*TAU/5;legs.push({x:hx+Math.cos(a)*17,y:hy+Math.sin(a)*4.6+1.5,z:Math.sin(a)})}
+  legs.sort((a,b)=>a.z-b.z);
+  for(const l of legs){ln(g,hx,hy,l.x,l.y,l.z<0?"#454c5a":"#6b7488",2);ell(g,l.x,l.y+1.6,2,1.7,l.z<0?"#2b2f39":"#8c93a3")}
+  ln(g,hx,hy,hx,50+y0,"#6b7488",3.2);
+  ell(g,hx,48.5+y0,16,4.6,"#4a5265");ell(g,hx,47.6+y0,16,4.2,"#5d667b");
+  const ma=th+1.0;ell(g,hx+Math.cos(ma)*11.5,47.6+y0+Math.sin(ma)*3,1.5,1,Math.sin(ma)>0?"#d5dbe8":"#7d8598");
+}
+function spiral(g,x,y,r,rot,c){g.beginPath();for(let i=0;i<=24;i++){const a=rot+i*.55,rr=r*i/24;g.lineTo(x+Math.cos(a)*rr,y+Math.sin(a)*rr)}g.strokeStyle=c;g.lineWidth=1.1;g.lineCap="round";g.stroke()}
+function figure(g,o){
+  const cx=40,cy=33+(o.y||0),R=11,body=o.color||"#8fd9b6",belly=o.belly||"#b4ecd2",phi=o.phi||0;
+  g.save();g.translate(cx,cy+13);g.rotate(o.tilt||0);g.scale(o.sx||1,o.sy||1);g.translate(-cx,-(cy+13));
+  const arm=(s,front)=>{ // arm azimuth around the body, so spinning moves them
+    const a=phi+s*Math.PI/2,z=Math.cos(a);if((z>=0)!==front)return;
+    let ax=cx+R*Math.sin(a)*1.0,ay=cy+4;if(o.hand&&s===1){ax=o.hand[0];ay=o.hand[1]+(o.y||0)}
+    const hr=(o.hand&&s===1)?3.6:2.6;ln(g,cx+Math.sin(a)*R*.7,cy+1,ax,ay,body,3.4);ell(g,ax,ay,hr,hr,body)};
+  arm(-1,false);arm(1,false);
+  // sprout
+  const sw=Math.sin((o.t||0)*3)*.15;
+  g.save();g.translate(cx,cy-12.5);g.rotate(sw);ell(g,-2.4,-3.5,2.4,4,"#6fd08f",-.6);ell(g,2.6,-4.2,2.4,4.2,"#58b977",.6);g.restore();
+  ell(g,cx,cy,R,13,body);ell(g,cx,cy+5,R-2.5,7.5,belly);
+  if(o.cap)o.cap(g,cx,cy);
+  // face
+  for(const s of [-1,1]){
+    const a=phi+s*.44,z=Math.cos(a);if(z<=.04)continue;
+    const x=cx+R*Math.sin(a),y=cy-3,k=.4+.6*z,e=o.eyes||"open";
+    if(e==="closed"){g.beginPath();g.arc(x,y+1,2.2*k,.15*Math.PI,.85*Math.PI);g.strokeStyle="#1d2a2a";g.lineWidth=1.3;g.lineCap="round";g.stroke()}
+    else if(e==="spiral"){ell(g,x,y,3.1*k,3.1,"#fff");spiral(g,x,y,2.8*k,(o.t||0)*9*s,"#1d2a2a")}
+    else if(e==="up"){ell(g,x,y,2.6*k,3.3,"#fff");ell(g,x+.9*k,y-1.5,1.4*k,1.6,"#1d2a2a")}
+    else if(e==="wide"){ell(g,x,y,3.0*k,3.7,"#fff");ell(g,x,y+(o.look||0),1.7*k,1.9,"#1d2a2a");ell(g,x-.5,y-.6+(o.look||0),.5,.5,"#fff")}
+    else{ell(g,x,y,2.2*k,2.9,"#1d2a2a");ell(g,x-.5*k,y-1,.7*k,.8,"#fff")}
+  }
+  const mz=Math.cos(phi);
+  if(mz>.15){const mx=cx+R*Math.sin(phi)*.97,my=cy+4.5,m=o.mouth||"smile";
+    g.strokeStyle="#1d2a2a";g.lineWidth=1.3;g.lineCap="round";
+    if(m==="o")ell(g,mx,my+.5,1.6*mz,2.1,"#1d2a2a");
+    else if(m==="flat"){ln(g,mx-2*mz,my,mx+2*mz,my,"#1d2a2a",1.3)}
+    else if(m==="wobble"){g.beginPath();for(let i=0;i<=8;i++)g.lineTo(mx+(i-4)*.9*mz,my+Math.sin(i*1.6+(o.t||0)*18)*.9);g.stroke()}
+    else{g.beginPath();g.arc(mx,my-1.2,2.4*mz,.2*Math.PI,.8*Math.PI);g.stroke()}
+  }
+  arm(-1,true);arm(1,true);
+  if(o.front)o.front(g,cx,cy);
+  g.restore();
+}
+function bubble(g,x,y,w,h){g.fillStyle="#232834";g.strokeStyle="#3a4150";g.lineWidth=1;g.beginPath();g.roundRect(x,y,w,h,h/2);g.fill();g.stroke()}
+function star(g,x,y,r,c){g.fillStyle=c;g.beginPath();for(let i=0;i<8;i++){const a=i*Math.PI/4,rr=i%2?r*.42:r;g.lineTo(x+Math.cos(a)*rr,y+Math.sin(a)*rr)}g.closePath();g.fill()}
+function arcMarks(g,th,c,n){g.strokeStyle=c;g.lineWidth=1.6;g.lineCap="round";
+  for(let i=0;i<n;i++){const a=th*1.3+i*TAU/n;g.globalAlpha=.8;g.beginPath();g.ellipse(40,47,22,7.5,0,a,a+.7);g.stroke()}g.globalAlpha=1}
+
+const POSES={
+inference(g,t){ // seated, head swaying, chin-hand, thought bubble with filling dots
+  chair(g,.5,0);
+  figure(g,{t,phi:.42*Math.sin(t*1.4),eyes:"up",mouth:"flat",y:Math.sin(t*2.2)*.5,hand:[44,41]});
+  bubble(g,50,2,29,15);ell(g,47,22,1.6,1.6,"#303747");ell(g,44,26,1,1,"#303747");
+  const n=Math.floor((t*1.6)%4);
+  for(let i=0;i<3;i++)ell(g,58+i*8,9.5,2.1,2.1,i<n?COL.inference:"#3a4152");
+},
+tool(g,t){ // spinning on the chair, ~1 rev/s
+  const th=t*TAU*.95;
+  g.globalAlpha=.9;chair(g,th*1.0,0);g.globalAlpha=1;
+  figure(g,{t,phi:th,eyes:"open",mouth:"o",y:Math.sin(t*9)*.4});
+  arcMarks(g,th,COL.tool,3);
+},
+long_tool(g,t){ // faster, dizzy, ghost trails, sweat, stars
+  const th=t*TAU*2.3;
+  chair(g,th,0);
+  for(const [d,al] of [[.07,.14],[.035,.22]]){g.globalAlpha=al;figure(g,{t,phi:th-d*TAU*2.3,eyes:"open",color:"#ff9f43",belly:"#ffc27d",y:0});g.globalAlpha=1}
+  figure(g,{t,phi:th,eyes:"spiral",mouth:"wobble",y:Math.sin(t*14)*.6});
+  arcMarks(g,th,"#ff7a45",4);
+  for(let i=0;i<3;i++){const p=(t*1.2+i/3)%1;ell(g,60+i*4+p*6,12+p*18,1.1,1.8,"rgba(120,200,255,"+(1-p)+")")}
+  for(let i=0;i<3;i++){const a=t*4+i*TAU/3;star(g,40+Math.cos(a)*14,10+Math.sin(a)*3.5,2.6,"#ffd24a")}
+},
+very_long_tool(g,t){ // hovering, propeller beanie, long beard, cobweb
+  const hv=Math.sin(t*2.6)*2.2-5;
+  ell(g,40,70,15-hv*.4,2.4,"rgba(0,0,0,.28)");
+  g.save();g.translate(0,hv);
+  const th=t*TAU*1.5;chair(g,th,0);
+  figure(g,{t,phi:th*.3+Math.sin(t)*.3,eyes:"closed",mouth:"flat",
+   cap:(g,cx,cy)=>{ // beanie + propeller
+     ell(g,cx,cy-10.5,9.4,6.2,"#ff5c8a");ell(g,cx,cy-13.5,3,1.6,"#ff8fb0");
+     ln(g,cx,cy-17,cx,cy-19.6,"#ddd",1.4);
+     const w=Math.cos(t*38);ell(g,cx,cy-20,9*Math.abs(w)+1,1.2,"#ffd24a");ell(g,cx,cy-20,2,1.5,"#fff")},
+   front:(g,cx,cy)=>{ // beard, swaying
+     g.fillStyle="#e7e9ef";g.beginPath();g.moveTo(cx-9,cy+3);
+     const L=17,sw=Math.sin(t*2)*2.2;
+     g.bezierCurveTo(cx-9,cy+9,cx-5+sw*.4,cy+L,cx+sw,cy+L+3);
+     g.bezierCurveTo(cx+5+sw*.4,cy+L,cx+9,cy+9,cx+9,cy+3);
+     g.quadraticCurveTo(cx,cy+8,cx-9,cy+3);g.fill()}});
+  g.restore();
+  g.strokeStyle="#6f7788";g.lineWidth=.7;for(let i=1;i<4;i++){g.beginPath();g.arc(0,0,i*5,0,Math.PI/2);g.stroke()}ln(g,0,0,17,17,"#6f7788",.7);ln(g,0,0,0,20,"#6f7788",.7);ln(g,0,0,20,0,"#6f7788",.7);
+  ell(g,15,14,1.4,1.4,"#a4abb9");
+},
+waiting_on_s(g,t){ // faces you, leans in, taps the glass, "!" badge
+  chair(g,.5,0);
+  const tap=Math.abs(Math.sin(t*6.5)),blink=(t%3.2)>3.05;
+  figure(g,{t,phi:0,eyes:blink?"closed":"wide",look:.3,mouth:"o",sx:1.06,sy:1.04,y:-1.2,tilt:-.05,hand:[56-tap*5,31+Math.sin(t*6.5)*1.2]});
+  const p=(t*2)%1;g.strokeStyle="rgba(255,92,138,"+(.8-p*.8)+")";g.lineWidth=1.3;g.beginPath();g.ellipse(64,31,2+p*8,2+p*8,0,0,TAU);g.stroke();
+  const by=7+Math.abs(Math.sin(t*4))*-2.2;ell(g,18,by+3,7,7,"#ff5c8a");g.fillStyle="#fff";g.font="800 11px system-ui";g.textAlign="center";g.fillText("!",18,by+7);
+},
+idle(g,t){ // asleep: eyes closed, head drooped, z's drifting up, night-cap
+  chair(g,.5,0);
+  const br=Math.sin(t*1.6)*.025;
+  figure(g,{t,phi:0,eyes:"closed",mouth:"flat",sy:1+br,sx:1-br*.6,tilt:.12,y:2.2,color:"#6fb597",belly:"#8dcdb1",
+   cap:(g,cx,cy)=>{g.fillStyle="#5a64a8";g.beginPath();g.moveTo(cx-9,cy-9);g.quadraticCurveTo(cx+4,cy-24,cx+14,cy-10);g.quadraticCurveTo(cx+3,cy-13,cx-9,cy-9);g.fill();ell(g,cx+14,cy-9,2.2,2.2,"#e6e8ee")}});
+  g.font="700 10px system-ui";g.textAlign="left";
+  for(let i=0;i<3;i++){const p=((t*.55)+i/3)%1;g.fillStyle="rgba(164,171,185,"+(1-p)*.9+")";g.font="700 "+(7+i*2.5)+"px system-ui";g.fillText("z",54+p*10+i*2,26-p*20)}
+},
+ended(g,t){ // finished: sleeps content, check badge
+  POSES.idle(g,t);
+  ell(g,66,60,7.5,7.5,"#34c9a6");
+  g.strokeStyle="#0e2a22";g.lineWidth=2;g.lineCap="round";g.beginPath();g.moveTo(62.5,60);g.lineTo(65.2,63);g.lineTo(70,57);g.stroke();
+},
+};
+const STATIC_T={inference:2.1,tool:.28,long_tool:.2,very_long_tool:1.1,waiting_on_s:.06,idle:.9,ended:.9};
+function drawMascot(cv,state,tms){
+  const g=cv.getContext("2d"),dpr=cv.width/W;
+  const t=FIXT!=null?FIXT:(REDUCED?STATIC_T[state]:tms/1000);
+  g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,Hh);
+  g.save();(POSES[state]||POSES.idle)(g,t);g.restore();
+}
+function mkMascot(el,scale){const dpr=Math.max(2,Math.ceil((devicePixelRatio||1)))*(scale||1);el.width=W*dpr;el.height=Hh*dpr}
+
+/* ---------- state model ---------- */
+let CFG={long_tool:60,very_long_tool:600,idle_after:90,window:1800},OFF=0;
+const S=new Map(); // sid -> {data, el, lanes: Map aid -> refs}
+const nowS=()=>Date.now()/1000+OFF;
+function shown(a,now){
+  if(a.state==="tool"&&a.tool){const el=now-a.tool.started;return el>=CFG.very_long_tool?"very_long_tool":el>=CFG.long_tool?"long_tool":"tool"}
+  if(a.state==="wait"&&a.wait==="stop"&&now-a.since>=CFG.idle_after)return "idle";
+  if(a.state==="wait")return "waiting_on_s";
+  return a.state;
+}
+function fmt(sec){sec=Math.max(0,sec);if(sec<60)return sec.toFixed(sec<10?1:0)+"s";
+  const m=Math.floor(sec/60),s=Math.floor(sec%60);if(m<60)return m+"m "+String(s).padStart(2,"0")+"s";
+  return Math.floor(m/60)+"h "+String(m%60).padStart(2,"0")+"m"}
+function intervals(a,now){ // server closed intervals + own open one, so it grows between messages
+  const out=[];for(const iv of a.iv){if(iv[1]<a.since-.001)out.push([iv[0],iv[1],Math.min(iv[2],a.since)])}
+  if(a.state!=="ended"){
+    if(a.state==="wait"&&a.wait==="stop"&&now-a.since>CFG.idle_after){const m=a.since+CFG.idle_after;out.push(["wait",a.since,m],["idle",m,now])}
+    else out.push([a.state,a.since,now]);
+  }
+  return out.filter(v=>v[2]>now-CFG.window).map(v=>[v[0],Math.max(v[1],now-CFG.window),v[2]]);
+}
+function share(ivs){let i=0,t=0;for(const [s,a,b] of ivs){if(s==="inference")i+=b-a;else if(s==="tool")t+=b-a}return {i,t}}
+
+/* ---------- DOM ---------- */
+function laneEl(a){
+  const d=document.createElement("div");d.className="lane"+(a.main?"":" sub");
+  d.innerHTML=`<canvas class="mascot"></canvas>
+  <div class="txt"><div class="who"></div><div class="row2"><span class="chip"></span><span class="el"></span></div><div class="detail"></div></div>
+  <canvas class="strip"></canvas>
+  <div class="share"><div class="bar"><i style="background:${COL.inference}"></i><i style="background:${COL.tool}"></i></div><span class="pct"></span></div>`;
+  const r={el:d,mascot:d.querySelector(".mascot"),who:d.querySelector(".who"),chip:d.querySelector(".chip"),el2:d.querySelector(".el"),
+    detail:d.querySelector(".detail"),strip:d.querySelector(".strip"),b1:d.querySelectorAll(".bar i")[0],b2:d.querySelectorAll(".bar i")[1],pct:d.querySelector(".pct"),state:"idle"};
+  mkMascot(r.mascot);return r;
+}
+function cardEl(sd){
+  const c=document.createElement("div");c.className="card";
+  c.innerHTML=`<h2><span class="label"></span><span class="sid"></span><span class="age"></span></h2>
+  <div class="cols"><span></span><span>agent</span><span class="axis"><span class="a0"></span><span class="a1"></span><span class="a2"></span><span>now</span></span><span class="sh">inference / tool</span></div><div class="lanes"></div>`;
+  return {el:c,lanes:new Map(),label:c.querySelector(".label"),sid:c.querySelector(".sid"),age:c.querySelector(".age"),box:c.querySelector(".lanes")};
+}
+function sync(sd){
+  let c=S.get(sd.sid);
+  if(!c){c=cardEl(sd);c.data=sd;S.set(sd.sid,c);$("#cards").appendChild(c.el)}
+  c.data=sd;
+  const seen=new Set();
+  for(const a of sd.agents){seen.add(a.aid);let l=c.lanes.get(a.aid);
+    if(!l){l=laneEl(a);c.lanes.set(a.aid,l);c.box.appendChild(l.el)}
+    l.a=a}
+  for(const [aid,l] of c.lanes)if(!seen.has(aid)){l.el.remove();c.lanes.delete(aid)}
+  // keep DOM order = server order (main first)
+  for(const a of sd.agents)c.box.appendChild(c.lanes.get(a.aid).el);
+  empty();
+}
+function drop(sid){const c=S.get(sid);if(c){c.el.remove();S.delete(sid)}empty()}
+function empty(){
+  let e=$("#cards .empty");
+  if(S.size===0){if(!e){e=document.createElement("div");e.className="empty";
+    e.innerHTML="No live sessions yet.<br>Start one with the hooks fragment: <code>claude --settings &lt;(uv run tix live settings)</code> (see README), or run <code>tix live replay tests/live_sample.jsonl</code>.";$("#cards").appendChild(e)}}
+  else if(e)e.remove();
+}
+function paintStrip(cv,ivs,now){
+  const dpr=Math.max(2,Math.ceil(devicePixelRatio||1)),w=cv.clientWidth,h=26;
+  if(!w)return;
+  if(cv.width!==w*dpr||cv.height!==h*dpr){cv.width=w*dpr;cv.height=h*dpr}
+  const g=cv.getContext("2d");g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,w,h);
+  const lo=now-CFG.window,X=t=>(t-lo)/CFG.window*w;
+  for(const [s,a,b] of ivs){
+    const x0=X(a),x1=Math.max(X(b),x0+.8),c=s==="wait"?COL.wait:COL[s];if(!c)continue;
+    g.fillStyle=c;g.fillRect(x0,3,x1-x0,h-6);
+    if(s==="tool"&&b-a>CFG.long_tool){ // hatch the part beyond the long threshold
+      const hx=X(a+CFG.long_tool);g.save();g.beginPath();g.rect(hx,3,x1-hx,h-6);g.clip();g.strokeStyle="#00000066";g.lineWidth=2;
+      for(let x=hx-h;x<x1+h;x+=6){g.beginPath();g.moveTo(x,h-3);g.lineTo(x+h-6,3);g.stroke()}g.restore()}
+  }
+  g.fillStyle="#2a2e38";for(const k of [0,1/3,2/3])g.fillRect(Math.round(k*w),0,1,3),g.fillRect(Math.round(k*w),h-3,1,3);
+  g.fillStyle="#e6e8ee";g.fillRect(w-1.5,0,1.5,h);
+}
+function refresh(){
+  const now=nowS();let need=0;
+  for(const [sid,c] of S){
+    c.label.textContent=c.data.label;c.sid.textContent=c.data.short;
+    c.age.textContent="active "+fmt(now-c.data.created);
+    let hasNeed=false;
+    for(const [aid,l] of c.lanes){
+      const a=l.a,st=shown(a,now);l.state=st;if(st==="waiting_on_s")hasNeed=true;
+      const nm=a.main?"<b>main</b>":`<span class="arrow">&#8627;</span> <b>${esc(a.type||"subagent")}</b> <span style="color:var(--mute)">${esc(a.aid.replace(/^agent-/,"").slice(0,8))}</span>`;
+      l.who.innerHTML=nm;
+      l.chip.className="chip "+st;l.chip.textContent=LABEL[st];
+      const since=(a.state==="tool"&&a.tool)?a.tool.started:a.since;
+      l.el2.textContent=a.state==="ended"?"":fmt(now-since);
+      let d="";
+      if(st==="tool"||st==="long_tool"||st==="very_long_tool"){d=`<code>${esc(a.tool.name)}</code>`+(a.tool.detail?` <code>${esc(a.tool.detail)}</code>`:"")+(a.tool.n>1?` +${a.tool.n-1} parallel`:"")}
+      else if(st==="inference")d="waiting on the model";
+      else if(st==="waiting_on_s")d=a.wait==="permission"?"needs your permission":a.wait==="notification"?"asking you a question":"turn finished, your move";
+      else if(st==="idle")d="asleep (nothing for "+fmt(now-a.since)+")";
+      else d="finished";
+      l.detail.innerHTML=d;
+      l.el.classList.toggle("gone",a.state==="ended");
+      const ivs=intervals(a,now);paintStrip(l.strip,ivs,now);
+      const sh=share(ivs),tot=sh.i+sh.t;
+      l.b1.style.width=tot?(sh.i/tot*100)+"%":"0";l.b2.style.width=tot?(sh.t/tot*100)+"%":"0";
+      l.pct.textContent=tot?Math.round(sh.i/tot*100)+" / "+Math.round(sh.t/tot*100)+"%":"no activity";
+    }
+    c.el.classList.toggle("need",hasNeed);if(hasNeed)need++;
+  }
+  const wl=CFG.window,al=x=>wl>=120?Math.round(x/60)+" min":Math.round(x)+" s";
+  for(const c of S.values()){const q=c.el.querySelectorAll(".axis span");q[0].textContent="-"+al(wl);q[1].textContent="-"+al(wl*2/3);q[2].textContent="-"+al(wl/3)}
+  document.title=(need?"("+need+") ":"")+"tix live";
+  $("#thr").textContent=`long tool ${CFG.long_tool}s, very long ${CFG.very_long_tool}s`;
+}
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
+
+/* animation loop: mascots only */
+let last=0;
+function frame(ts){
+  if(!document.hidden&&ts-last>(REDUCED||FIXT!=null?500:32)){
+    last=ts;
+    if(SHEET)for(const t of TILES)drawMascot(t.cv,t.st,ts);
+    else for(const c of S.values())for(const l of c.lanes.values())drawMascot(l.mascot,l.state,ts);
+  }
+  requestAnimationFrame(frame);
+}
+
+/* ---------- contact sheet ---------- */
+const TILES=[];
+if(SHEET){
+  document.body.classList.add("sheet");$("#conn").style.display="none";
+  for(const st of Object.keys(LABEL)){
+    const d=document.createElement("div");d.className="tile";
+    d.innerHTML=`<canvas></canvas><div class="cap"><span class="chip ${st}">${LABEL[st]}</span><br><b>${MASC[st]}</b></div>`;
+    const cv=d.querySelector("canvas");mkMascot(cv,3);TILES.push({cv,st});$("#sheet").appendChild(d);
+  }
+}
+
+/* ---------- live feed ---------- */
+function connect(){
+  const es=new EventSource("/events"),cn=$("#conn");
+  const ok=v=>{cn.classList.toggle("ok",v);cn.lastChild.textContent=v?"live":"reconnecting"};
+  es.onopen=()=>ok(true);es.onerror=()=>ok(false);
+  es.addEventListener("snap",e=>{const d=JSON.parse(e.data);OFF=d.now-Date.now()/1000;CFG=d.cfg;if(WIN)CFG.window=WIN;
+    for(const sid of [...S.keys()])drop(sid);for(const s of d.sessions)sync(s);refresh()});
+  es.addEventListener("session",e=>{const d=JSON.parse(e.data);OFF=d.now-Date.now()/1000;sync(d.session);refresh()});
+  es.addEventListener("gone",e=>{const d=JSON.parse(e.data);drop(d.sid)});
+}
+if(!SHEET){empty();connect();setInterval(refresh,1000);addEventListener("resize",refresh)}
+requestAnimationFrame(frame);
+</script></body></html>

@@ -28,6 +28,41 @@ uv run tix stats
 uv run tix sql "select ..."
 ```
 
+## Live view (`tix live`)
+
+A prototype "what are my agents doing right now" page fed by Claude Code hooks: per session and per
+subagent, whether it is in inference, in a tool (which, how long), waiting on S, or idle, with a
+30-minute strip per agent and a mascot (thinking vs spinning on a chair, escalating on long tools).
+Stdlib only; nothing is written to disk unless `--record`. The daemon binds loopback, has no auth.
+
+```
+uv run tix live daemon                       # http://127.0.0.1:8766/  (--long-tool 60 --very-long-tool 600)
+uv run tix live replay tests/live_sample.jsonl --speed 1   # synthetic demo; pair with a short-threshold daemon:
+uv run tix live daemon --long-tool 8 --very-long-tool 25 --idle-after 20
+# page options (URL hash): #win=100 strip window in seconds, #sheet contact sheet of all mascot poses, #sheet&t=1.2 frozen at t
+```
+
+Enable for one session only (opt-in; no settings file is edited):
+
+```
+uv run tix live settings > /tmp/live-hooks.json     # fragment with this checkout's absolute hook path
+claude --settings /tmp/live-hooks.json
+```
+
+Remove it by exiting that session (or just not passing `--settings`); delete the fragment if you like.
+`tix/live/hooks.example.json` is the same fragment with a placeholder path.
+The forwarder (`tix/live/hook.py`, run as plain `python3`) sends a reduced event (event name, session and
+agent ids, tool name and id, cwd, notification type, a two-word Bash prefix, duration) to the daemon with a
+0.3 s timeout and always exits 0 with no output. Prompts, tool inputs and outputs, and assistant text are never
+sent. `TIX_LIVE_URL` overrides the daemon URL. Hook events used: SessionStart, UserPromptSubmit, PreToolUse,
+PostToolUse, PostToolUseFailure, PostToolBatch, PermissionRequest, PermissionDenied, Notification,
+SubagentStart, SubagentStop, Stop, StopFailure, SessionEnd.
+
+Known gaps: no hook fires when you interrupt a turn (Stop is skipped), so an interrupted agent keeps showing
+inference or tool until its next event; there is no "permission granted" event, so a granted prompt keeps
+showing "waiting on S" until the tool finishes; Notification/PermissionRequest from a subagent are attributed
+to the main agent if the payload lacks `agent_id`.
+
 ## Sources
 
 | source | what | sessions as |

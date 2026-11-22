@@ -1,0 +1,74 @@
+"""`tix live ...` subcommands. Kept out of tix/cli.py so that file takes one small block."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+HOOK = Path(__file__).with_name("hook.py")
+EVENTS = [
+    "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
+    "PostToolBatch", "PermissionRequest", "PermissionDenied", "Notification", "SubagentStart",
+    "SubagentStop", "Stop", "StopFailure", "SessionEnd",
+]
+
+
+def settings_fragment(hook_path: str = str(HOOK)) -> dict:
+    cmd = {"type": "command", "command": f"python3 {hook_path}", "timeout": 2}
+    return {"hooks": {ev: [{"hooks": [dict(cmd)]}] for ev in EVENTS}}
+
+
+def _daemon(a):
+    from . import daemon
+    from .state import Config
+
+    cfg = Config(
+        long_tool=a.long_tool,
+        very_long_tool=a.very_long_tool,
+        idle_after=a.idle_after,
+        expire_after=a.expire_after,
+    )
+    daemon.serve(a.host, a.port, cfg, a.record)
+
+
+def _hook(a):
+    from . import hook
+
+    hook.main()
+
+
+def _replay(a):
+    from . import replay
+
+    sys.exit(replay.run(a.file, f"http://{a.host}:{a.port}/hook", a.speed, a.loop))
+
+
+def _settings(a):
+    json.dump(settings_fragment(), sys.stdout, indent=2)
+    print()
+
+
+def add(s) -> None:
+    sub = s.add_subparsers(dest="live_cmd", required=True)
+    d = sub.add_parser("daemon", help="HTTP ingest + SSE + the page (stdlib only)")
+    d.add_argument("--host", default="127.0.0.1")
+    d.add_argument("--port", type=int, default=8766)
+    d.add_argument("--long-tool", type=float, default=60.0, help="seconds before long_tool")
+    d.add_argument("--very-long-tool", type=float, default=600.0)
+    d.add_argument("--idle-after", type=float, default=90.0, help="Stop-wait shown as idle after")
+    d.add_argument("--expire-after", type=float, default=1800.0, help="drop silent sessions")
+    d.add_argument("--record", metavar="FILE", help="append reduced events as JSONL")
+    d.set_defaults(f=_daemon)
+    h = sub.add_parser("hook", help="forwarder: hook JSON on stdin, always exits 0 (slow start; "
+                       "prefer `python3 tix/live/hook.py`)")
+    h.set_defaults(f=_hook)
+    r = sub.add_parser("replay", help="feed a JSONL into a running daemon")
+    r.add_argument("file")
+    r.add_argument("--speed", type=float, default=1.0)
+    r.add_argument("--host", default="127.0.0.1")
+    r.add_argument("--port", type=int, default=8766)
+    r.add_argument("--loop", action="store_true")
+    r.set_defaults(f=_replay)
+    g = sub.add_parser("settings", help="print the hooks settings fragment for `claude --settings`")
+    g.set_defaults(f=_settings)
