@@ -242,15 +242,17 @@ def remap(con: sqlite3.Connection, recent_days: int | None = None, dry: bool = F
             if h in mapper.alias_all:
                 how, slug = "hint", mapper.alias_all[h]
         if slug is None:
-            sl = mentioned(sid, title)
+            # Titles count only for sessions started in the vault (S's dispatch surface). Elsewhere a
+            # "title" is often the first line of a headless prompt that names projects as examples.
+            sl = mentioned(sid, title if how == "org" else None)
             if sl:
                 how, slug = "text", sl
             elif how == "org":
-                # Vault upkeep touches vault files. A chat that touched nothing is about no project.
+                # Vault upkeep touches vault files. A vault session that touched no files is about no project.
                 if any(k.startswith(vault + "/") for k in touched):
                     slug = "org"
                 else:
-                    how = "chat"
+                    how = "nopath"
         stats[how] += 1
         updates.append((slug, how, sid))
         if (slug, how) != (old_slug, old_how):
