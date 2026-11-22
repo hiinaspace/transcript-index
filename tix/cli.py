@@ -67,6 +67,28 @@ def cmd_ingest(a):
     run(con, only=only, force=a.force, workers=a.workers, respan=a.respan)
 
 
+def cmd_remap(a):
+    from collections import Counter
+
+    from .mapping import remap
+
+    con = db.connect(a.db, readonly=a.dry_run)
+    if not a.dry_run:
+        print(dict(remap(con, a.days)))
+        con.commit()
+        return
+    changes = remap(con, a.days, dry=True)
+    moves = Counter((oh, nh) for _, _, oh, _, nh in changes if oh != "parent")
+    for (oh, nh), n in moves.most_common():
+        print(f"{n:6d}  {oh or '-'} -> {nh}")
+    if a.list:
+        titles = dict(con.execute("SELECT sid, title FROM sessions"))
+        for sid, op, oh, np_, nh in changes:
+            if oh == "parent" or nh == "denied":
+                continue
+            print(f"{sid[:28]:28} {op or '-'}/{oh or '-'} -> {np_ or '-'}/{nh}  {(titles.get(sid) or '')[:60]}")
+
+
 def cmd_util(a):
     from . import util
 
@@ -643,6 +665,12 @@ def main(argv=None):
     s.add_argument("--trace", metavar="OUT.json", help="write a Chrome/Perfetto trace of raw spans")
     s.add_argument("--trace-max-events", type=int, default=300_000)
     s.set_defaults(f=cmd_util)
+
+    s = sub.add_parser("remap", help="recompute session -> vault project mapping")
+    s.add_argument("--days", type=int, help="only sessions unmapped or active in the last N days")
+    s.add_argument("--dry-run", action="store_true", help="change nothing; print what would move")
+    s.add_argument("--list", action="store_true", help="with --dry-run: one line per changed session")
+    s.set_defaults(f=cmd_remap)
 
     s = sub.add_parser("stats")
     s.set_defaults(f=cmd_stats)
