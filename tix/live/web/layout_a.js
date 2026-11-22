@@ -22,7 +22,29 @@ function roomPlan(room,desks){
   }
   return best;
 }
+const GAP=3.6,BAYROW=5.6,ESM=3.4;
+function bayWidth(b){return b.kind==="cluster"?2.8:b.kind==="gpu"?2.8:b.kind==="server"?2.6:b.kind==="laptop"?2.4:b.kind==="legacy"?2.0:1.8}
+/* The machine room as a deck of R rows of bays: size in grid units */
+function deckShape(bx,R){
+  const nb=Math.ceil(bx.length/R)||1,rows=[];
+  for(let q=0;q<R;q++)rows.push(bx.slice(q*nb,(q+1)*nb));
+  const rw=rows.map(r=>r.reduce((a,b)=>a+bayWidth(b)+3.3,0));
+  return {rows,w:Math.max(8,Math.max(...rw)+1.6+1.0),d:6.9+BAYROW*(R-1)};
+}
+/* brick lattice of cells: row r holds cells with d=i-j of the same parity as r; D bounds |d|.
+   A cell at (d,r) sits at grid (i,j)=((r+d)/2,(r-d)/2), so its screen x is d*32P and y r*16P. */
+function brick(n,D){
+  const out=[];
+  for(let r=0;out.length<n&&r<60;r++){
+    let ds=[];for(let d=-D;d<=D;d++)if(((d-r)%2+2)%2===0)ds.push(d);
+    if(!ds.length){continue}
+    if(out.length+ds.length>n){const need=n-out.length;ds.sort((x,y)=>Math.abs(x)-Math.abs(y)||x-y);ds=ds.slice(0,need).sort((x,y)=>x-y)}
+    for(const d of ds)out.push({d,r});
+  }
+  return out;
+}
 function layout(D,bx){
+  const [W,H]=ctx.size();
   const rooms=M.rooms.filter(r=>r.slug!=="lobby"||D.agents.some(a=>a.room==="lobby")||M.rooms.length<=1);
   if(!rooms.length)rooms.push({slug:"lobby",title:"lobby",projects:[]});
   const plans=rooms.map(r=>{
@@ -32,20 +54,70 @@ function layout(D,bx){
     const desks=[...bySid.values()].filter(d=>d.main).sort((p,q)=>p.created-q.created);
     return Object.assign({room:r,desks},roomPlan(r,desks));
   });
-  const cols=plans.length<=4?2:3,gap=3.4;
-  const ci=plans.findIndex(p=>p.room.control);  // the control room sits in the column nearest the machine room
-  if(ci>=0){const [cp]=plans.splice(ci,1);plans.splice(Math.min(cols-1,plans.length),0,cp)}
-  const colW=[],rowH=[];
-  plans.forEach((p,i)=>{const c=i%cols,r=Math.floor(i/cols);colW[c]=Math.max(colW[c]||0,p.s);rowH[r]=Math.max(rowH[r]||0,p.s)});
-  plans.forEach((p,i)=>{const c=i%cols,r=Math.floor(i/cols);
-    p.rx=colW.slice(0,c).reduce((a,b)=>a+b+gap,0);p.ry=rowH.slice(0,r).reduce((a,b)=>a+b+gap,0)});
-  const roomsEnd=colW.reduce((a,b)=>a+b+gap,0);
-  // machine room: a hall along gx; every box is one bay
-  const bays=bx.map(b=>({b,w:b.kind==="cluster"?2.8:b.kind==="gpu"?2.8:b.kind==="server"?2.6:b.kind==="laptop"?2.4:b.kind==="legacy"?2.0:1.8}));
-  let gx=roomsEnd+1.4+1.2;
-  for(const bay of bays){bay.gx=gx;bay.gy=2.0;gx+=bay.w+3.3}
-  const mach={rx:roomsEnd+1.4,ry:0.2,w:gx-(roomsEnd+1.4)-1.0,d:6.9,bays};
-  return {plans,mach,cols};
+  const occ=plans.filter(p=>p.desks.length||p.room.control).sort((a,b)=>b.desks.length-a.desks.length);
+  const emp=plans.filter(p=>!(p.desks.length||p.room.control));
+  const U=Math.max(6.2,...occ.map(p=>p.s)),Pc=U+GAP;
+  const quad=(U-.6)/2>=ESM,es=quad?(U-.6)/2:Math.min(U,4.6);
+  const nCells=occ.length+Math.ceil(emp.length/(quad?4:1));
+  // candidate shapes: lattice width D, deck rows R, deck side; the winner has the largest fit scale
+  const cellBox=(d,r)=>{ // screen bbox of one cell's room at pitch Pc (relative to the lattice origin)
+    const cx=d*32*Pc,cy=r*16*Pc;return [cx-32*U-6,cy-WALL-6,cx+32*U+6,cy+32*U+8];
+  };
+  const ZP=20;
+  let best=null;
+  for(let Dw=0;Dw<=10;Dw++){
+    const cells=brick(nCells,Dw);if(cells.length<nCells)continue;
+    let X0=1e9,Y0=1e9,X1=-1e9,Y1=-1e9;
+    for(const c of cells){const bb=cellBox(c.d,c.r);X0=Math.min(X0,bb[0]);Y0=Math.min(Y0,bb[1]);X1=Math.max(X1,bb[2]);Y1=Math.max(Y1,bb[3])}
+    for(let R=1;R<=3;R++){
+      const sh=deckShape(bx,R),dw=(sh.w+sh.d)*32,dh=(sh.w+sh.d)*16+WALL+110;
+      for(const side of ["right","rightlow","below"]){
+        let ax,ay; // screen position of the deck's top vertex
+        if(side==="below"){ax=(X0+X1)/2-(sh.w-sh.d)*16;ay=Y1+WALL+50}
+        else{ax=X1+36+sh.d*32;ay=side==="right"?(Y0+Y1)/2-dh/2+WALL:Y1-dh+WALL+40}
+        const dx0=ax-sh.d*32-30,dx1=ax+sh.w*32+30,dy0=ay-WALL-10,dy1=ay+(sh.w+sh.d)*16+110;
+        const bx0=Math.min(X0,dx0),bx1=Math.max(X1,dx1),by0=Math.min(Y0,dy0),by1=Math.max(Y1,dy1);
+        const k=Math.min((W-2*ZP)/(bx1-bx0),(H-2*ZP)/(by1-by0));
+        if(!best||k>best.k+1e-6)best={k,Dw,R,side,cells,sh,ax,ay,X0,X1,Y0,Y1};
+      }
+    }
+  }
+  // assign rooms to cells: the middle of the cluster is for occupied rooms, the rim for empty ones
+  const cells=best.cells.map(c=>({...c,x:c.d*32*Pc,y:c.r*16*Pc}));
+  const cxm=cells.reduce((a,c)=>a+c.x,0)/cells.length,cym=cells.reduce((a,c)=>a+c.y,0)/cells.length;
+  const ds=c=>Math.hypot((c.x-cxm)/2,c.y-cym);
+  const deckC=[best.ax+(best.sh.w-best.sh.d)*16,best.ay+(best.sh.w+best.sh.d)*8];
+  const byCentre=cells.slice().sort((a,b)=>ds(a)-ds(b)),occCells=byCentre.slice(0,occ.length),rimCells=byCentre.slice(occ.length);
+  const near=c=>Math.hypot(c.x-deckC[0],(c.y-deckC[1])*2);
+  const ci=occ.findIndex(p=>p.room.control);
+  if(ci>=0){
+    const ctlCell=occCells.slice().sort((a,b)=>near(a)-near(b))[0];
+    occCells.splice(occCells.indexOf(ctlCell),1);occCells.unshift(ctlCell);
+    const [cp]=occ.splice(ci,1);occ.unshift(cp);
+  }
+  const cellG=c=>{const rr=(c.r-c.d)/2,ii=(c.r+c.d)/2;return [ii*Pc,rr*Pc]};
+  occ.forEach((p,i)=>{const [gx,gy]=cellG(occCells[i]);p.rx=gx+(U-p.s)/2;p.ry=gy+(U-p.s)/2});
+  const rimOrder=rimCells.slice().sort((a,b)=>near(b)-near(a));
+  emp.forEach((p,i)=>{
+    const per=quad?4:1,c=rimOrder[Math.floor(i/per)],[gx,gy]=cellG(c),q=i%per;
+    p.s=es;
+    if(quad){p.rx=gx+.3+(q%2)*(es+.0);p.ry=gy+.3+Math.floor(q/2)*es}
+    else{p.rx=gx+(U-es)/2;p.ry=gy+(U-es)/2}
+  });
+  // machine deck, placed from the winning anchor (converted from screen back to grid units)
+  const sh=best.sh,ax=best.ax,ay=best.ay;
+  const mrx=(ax/32+ay/16)/2,mry=(ay/16-ax/32)/2;
+  const bays=[];
+  sh.rows.forEach((row,q)=>{let gx=mrx+1.2;for(const b of row){const w=bayWidth(b);bays.push({b,w,gx,gy:mry+1.8+BAYROW*q});gx+=w+3.3}});
+  const mach={rx:mrx,ry:mry,w:sh.w,d:sh.d,bays};
+  // each room's patch panel sits on the rim vertex that faces the machine room
+  for(const p of plans){
+    const cx=P(p.rx+p.s/2,p.ry+p.s/2,0),vs=[P(p.rx+p.s,p.ry,0),P(p.rx+p.s,p.ry+p.s,0),P(p.rx,p.ry+p.s,0)];
+    const dir=[deckC[0]-cx[0],deckC[1]-cx[1]],dl=Math.hypot(dir[0],dir[1])||1,u=[dir[0]/dl,dir[1]/dl];
+    let bv=vs[0],bs=-1e9;for(const v of vs){const sc=(v[0]-cx[0])*u[0]+(v[1]-cx[1])*u[1];if(sc>bs){bs=sc;bv=v}}
+    p.port={x:bv[0]+u[0]*10,y:bv[1]-WALL*.55,u,n:0};
+  }
+  return {plans,mach,U,fit:best};
 }
 
 function clear(){for(const k in LAY)while(LAY[k].firstChild)LAY[k].removeChild(LAY[k].firstChild)}
@@ -112,7 +184,7 @@ function drawMachine(m,bb){
   S("text",{transform:`matrix(1,.5,0,1,${f1(o[0])},${f1(o[1])})`,"font-size":22,"font-weight":700,fill:"#c9d3e6"},g,"machine room");
   for(const c of [P(rx,ry+d,0),P(rx+w,ry,0),P(rx,ry,WALL+3),P(rx+w,ry+d,0)])bb.addP(c);
   // a lane painted on the floor in front of the bays
-  S("polygon",{points:pts([P(rx+.5,ry+5.5,0),P(rx+w-.5,ry+5.5,0),P(rx+w-.5,ry+6.1,0),P(rx+.5,ry+6.1,0)]),fill:"#e0c04a",opacity:.13},g);
+  S("polygon",{points:pts([P(rx+.5,ry+d-1.4,0),P(rx+w-.5,ry+d-1.4,0),P(rx+w-.5,ry+d-.8,0),P(rx+.5,ry+d-.8,0)]),fill:"#e0c04a",opacity:.13},g);
 }
 
 function build(D,bx){
@@ -151,6 +223,9 @@ function build(D,bx){
       }
     });
   }
+  const cnt=new Map();
+  for(const sd of R.seats.values())if(!sd.sub){const k=sd.room+"\u0000"+sd.desk.project;cnt.set(k,(cnt.get(k)||0)+1)}
+  for(const sd of R.seats.values())sd.dup=!sd.sub&&cnt.get(sd.room+"\u0000"+sd.desk.project)>1;
   const seats=[...R.seats.values()].sort((a,b)=>a.y-b.y);
   for(const sd of seats){
     const col=roomColor(sd.room),gR=S("g",null,LAY.floor);
@@ -164,7 +239,16 @@ function build(D,bx){
     const spr=R.boxes.get(u.box);if(!spr)continue;
     const users=D.by[u.box]||[],k=users.length,i=users.findIndex(x=>x[0]===sd.ag);
     const t=(i+1)/(k+1),q=P(spr.bay.gx+t*spr.w,spr.bay.gy+spr.d+.1,0);
-    links.push({sd,u,spr,q,i,k,idx:links.length});
+    const plan=lay.plans.find(p=>p.room.slug===sd.room);
+    links.push({sd,u,spr,q,i,k,idx:links.length,plan});
+  }
+  // patch panel jacks: cables from one room leave through its panel, ordered by destination box
+  const byRoom=new Map();
+  for(const lk of links){if(!lk.plan)continue;(byRoom.get(lk.plan)||byRoom.set(lk.plan,[]).get(lk.plan)).push(lk)}
+  for(const [plan,ls] of byRoom){
+    ls.sort((a,b)=>a.q[0]-b.q[0]||a.idx-b.idx);
+    ls.forEach((lk,j)=>{lk.jack=j;lk.njack=ls.length});
+    drawPanel(plan,ls.length,bb);
   }
   for(const lk of links)drawLink(lk,bb);
   // mascots + plates
@@ -184,13 +268,25 @@ function build(D,bx){
   if(!(bb.x1>bb.x0)){bb.add(-300,-100);bb.add(300,300)}
 }
 
+function drawPanel(plan,n,bb){
+  const {x,y,u}=plan.port,col=roomColor(plan.room.slug).ac,g=S("g",null,LAY.cables);
+  const w=Math.max(18,n*8+8),ang=Math.atan2(u[1],u[0])*180/Math.PI;
+  S("rect",{x:f1(x-w/2),y:f1(y-6),width:w,height:12,rx:3,fill:"#0f1115",stroke:col,"stroke-opacity":.8,"stroke-width":1.2},g);
+  for(let j=0;j<n;j++)S("circle",{cx:f1(x-w/2+8+j*8-(n>1?0:4)),cy:f1(y),r:2.4,fill:"#0b0d11",stroke:col,"stroke-width":1},g);
+  bb.add(x-w/2,y-8);bb.add(x+w/2,y+8);
+}
 function drawLink(lk,bb){
   const {sd,u,spr,q,idx}=lk,a=sd.ag,col=roomColor(sd.room).ac;
   const s0=[sd.x+4*sd.sc,sd.y-18*sd.sc],e0=[q[0],q[1]-2];
-  // overhead run: lifted high enough to read as passing above the rooms, not through them
-  const lift=Math.min(300,120+Math.abs(e0[0]-s0[0])*.2)+(idx%3)*16;
-  const c1=[s0[0]+(e0[0]-s0[0])*.1,s0[1]-lift*1.2],c2=[e0[0]-(e0[0]-s0[0])*.08,e0[1]-lift*.95];
-  const d=`M${f1(s0[0])},${f1(s0[1])} C${f1(c1[0])},${f1(c1[1])} ${f1(c2[0])},${f1(c2[1])} ${f1(e0[0])},${f1(e0[1])}`;
+  // seat -> its room's patch-panel jack -> overhead run -> socket on the box
+  const pt=lk.plan&&lk.plan.port,ju=pt?pt.u:[1,0],nj=lk.njack||1;
+  const jx=pt?pt.x+(lk.jack-(nj-1)/2)*8*(Math.abs(ju[1])>Math.abs(ju[0])?1:.6):s0[0],jy=pt?pt.y:s0[1]-120;
+  const jk=[jx,jy],span=Math.hypot(e0[0]-jk[0],e0[1]-jk[1]);
+  const c1=[s0[0]+(jx-s0[0])*.15,s0[1]-70-(lk.jack||0)*5],c2=[jx-ju[0]*38,jy-ju[1]*38-12];
+  const c3=[jx+ju[0]*Math.min(110,span*.3),jy+ju[1]*Math.min(110,span*.3)-30-Math.min(60,span*.08)-(lk.jack||0)*3];
+  const c4=[e0[0]-(e0[0]-jx)*.06,e0[1]-34-Math.min(70,span*.1)];
+  const F=p=>f1(p[0])+","+f1(p[1]);
+  const d=`M${F(s0)} C${F(c1)} ${F(c2)} ${F(jk)} C${F(c3)} ${F(c4)} ${F(e0)}`;
   const g=S("g",{class:"lk","data-k":a.key},LAY.cables);
   lk.g=g;lk.col=col;
   S("path",{d,fill:"none",stroke:"#0b0d11","stroke-width":5,opacity:.55,"stroke-linecap":"round"},g);
@@ -200,14 +296,14 @@ function drawLink(lk,bb){
   // socket on the box's pad
   S("ellipse",{cx:q[0],cy:q[1]+1,rx:9,ry:4.5,fill:"#0b0d11",stroke:col,"stroke-width":1.6},g);
   S("text",{x:q[0],y:q[1]+3.6,"text-anchor":"middle","font-size":6.5,"font-weight":700,fill:col},g,clip(sd.desk.project||"",3).toUpperCase());
-  const mid=bez(s0,c1,c2,e0,.44+(idx%5)*.035);lk.mid=mid;
+  const mid=bez(jk,c3,c4,e0,.5+((lk.jack||0)%3-1)*.07);lk.mid=mid;
   // crates: travelling while the call is short, parked at the socket once it is a long wait
   lk.travel=S("g",null,g);lk.parked=S("g",{transform:`translate(${f1(q[0]+14)},${f1(q[1]-6)})`},g);
   const pc=crate(lk.parked,col);pc.setAttribute("class","bob");
   for(let i=0;i<2;i++){
     const c=S("g",null,lk.travel);crate(c,col);
     if(!REDUCED){const am=S("animateMotion",{dur:"2.6s",begin:(i*1.3)+"s",repeatCount:"indefinite",path:d,keyPoints:"0;1",keyTimes:"0;1",calcMode:"linear"},c)}
-    else{const p=bez(s0,c1,c2,e0,.25+.35*i);c.setAttribute("transform",`translate(${f1(p[0])},${f1(p[1])})`)}
+    else{const p=bez(jk,c3,c4,e0,.25+.35*i);c.setAttribute("transform",`translate(${f1(p[0])},${f1(p[1])})`)}
   }
   // pill at the apex
   const pg=S("g",{transform:`translate(${f1(mid[0])},${f1(mid[1])})`},g);
@@ -230,7 +326,7 @@ function refresh(){
     const a=D.agents.find(x=>x.key===sd.ag.key);if(!a)continue;sd.ag=a;
     updateMascot(sd.m,a,now);
     const pl=sd.pl,hb=(boxes().find(b=>b.id===a.home)||{label:a.home.replace(/^host:/,"")});
-    const nm=a.main?clip(a.project,ctx.lod.zin?30:17):"↳ "+clip(a.type||"subagent",12);
+    const nm=a.main?(sd.dup?clip(a.project,ctx.lod.zin?24:11)+" #"+a.sid.slice(-4):clip(a.project,ctx.lod.zin?30:17)):"↳ "+clip(a.type||"subagent",12);
     const st=a.state==="ended"?"DONE":LABEL[a.state]+" "+fmt(now-a.since);
     pl.setLine(0,nm,"#e6e8ee");pl.setLine(1,st,CHIP[a.state]);
     pl.setLine(2,a.main?"on "+clip(hb.label,16):a.type?"":"",hb.color||"#a4abb9");
@@ -272,7 +368,7 @@ function refresh(){
 }
 
 
-return {id:"rooms",title:"rooms",legend:"rooms are places: cable = work sent to a box, dashed amber = waiting on it, grey = queued behind another job",
+return {id:"rooms",title:"rooms",legend:"rooms above, machine room below: a patch cable from a room's panel to a box = work sent there, dashed amber = waiting on it, grey = queued behind another job",
   prefix:"A:",build(D,bx){build(D,bx)},refresh(){refresh()},get bb(){return R&&R.bb},get targets(){return targets},
-  sigOf(D,bx){return JSON.stringify([D.agents.map(a=>[a.key,a.room,a.home,a.main,a.uses.map(u=>[u.box,u.queued,u.stalled])]),bx.map(b=>[b.id,b.kind,b.nodes.length]),M.rooms.map(r=>[r.slug,r.title,r.control,(r.projects||[]).length])])}};
+  sigOf(D,bx){const sz=ctx.size();return JSON.stringify([Math.round(sz[0]/sz[1]*10),D.agents.map(a=>[a.key,a.room,a.home,a.main,a.uses.map(u=>[u.box,u.queued,u.stalled])]),bx.map(b=>[b.id,b.kind,b.nodes.length]),M.rooms.map(r=>[r.slug,r.title,r.control,(r.projects||[]).length])])}};
 }

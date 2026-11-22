@@ -5,7 +5,7 @@ const stage=$("#stage"),TIP=tip();
 const svg=S("svg",{},stage);defs(svg);
 const lod={zin:false,zout:false};
 const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
-function mkCtx(id){const g=S("g",{id:"w-"+id,class:"layer"},svg);g.style.display="none";g.style.opacity=0;return {svg,TIP,stage,g,lod,zoomTo:t=>zoomTo(t)}}
+function mkCtx(id){const g=S("g",{id:"w-"+id,class:"layer"},svg);g.style.display="none";g.style.opacity=0;return {svg,TIP,stage,g,lod,zoomTo:t=>zoomTo(t),size:()=>[stage.clientWidth||1,stage.clientHeight||1]}}
 const layouts={};
 for(const [id,F] of [["rooms",LayoutRooms],["machines",LayoutMachines]]){const c=mkCtx(id),L=F(c);L.ctx=c;layouts[id]=L}
 const sigs={};
@@ -107,7 +107,7 @@ addEventListener("keydown",e=>{
   else return;
   e.preventDefault();
 });
-addEventListener("resize",()=>{for(const L of Object.values(layouts)){const v=views.V(L.id);if(!v.bb)continue;views.setBB(L,L.bb);if(!v.user)views.fitAll(L);else if(L===cur)views.apply(L)}});
+addEventListener("resize",()=>{if(cur)ensureBuilt(cur);for(const L of Object.values(layouts)){const v=views.V(L.id);if(!v.bb)continue;views.setBB(L,L.bb);if(!v.user)views.fitAll(L);else if(L===cur)views.apply(L)}});
 addEventListener("hashchange",()=>{const h=location.hash.replace("#","");if(layouts[h])show(h)});
 
 window.__scene={views,layouts,show,get cur(){return cur},lod};
