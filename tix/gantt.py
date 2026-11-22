@@ -15,11 +15,14 @@ from __future__ import annotations
 
 import json
 from collections import Counter, defaultdict
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 ACTIVE = frozenset({"inference", "tool", "wait_background"})
 STATES = ["inference", "tool", "subagent", "wait_background", "wait_s", "wait_other", "harness", "gap"]
 STATE_INDEX = {s: i for i, s in enumerate(STATES)}
 NO_PROJECT = "(no project)"
+TZ = "America/Denver"  # the axis labels use the same zone
 BREAK_S = 3 * 3600  # a gap with no active thread at least this long is collapsed
 BREAK_PAD_S = 60
 BRIEF_MIN_ACTIVE_S = 120  # a root needs this much own active time, or a subagent, for its own row
@@ -55,6 +58,47 @@ def hours(threads: list[dict]) -> tuple[float, float]:
     """(wall_s, agent_s): union and sum of the active states over `threads`."""
     ivs = [iv for t in threads for iv in active_intervals(t)]
     return union_seconds(ivs), sum(b - a for a, b in ivs)
+
+
+# ---------------------------------------------------------------- local days and sort keys
+
+
+def local_days(lo: float, hi: float, tz: str = TZ) -> list[tuple[str, float, float]]:
+    """Calendar days (key YYYY-MM-DD, start, end as epoch) of zone `tz` that overlap
+    [lo, hi), each clipped to the window."""
+    z = ZoneInfo(tz)
+    d = datetime.fromtimestamp(lo, z).date()
+    out = []
+    while True:
+        s = datetime.combine(d, time(), z).timestamp()
+        e = datetime.combine(d + timedelta(days=1), time(), z).timestamp()
+        if s >= hi:
+            break
+        if e > lo:
+            out.append((d.isoformat(), max(s, lo), min(e, hi)))
+        d += timedelta(days=1)
+    return out
+
+
+def day_latest(threads: list[dict], days: list[tuple[str, float, float]]) -> dict[int, float]:
+    """Per day index, the latest epoch at which any of `threads` was active that day. An
+    active interval counts for every day it touches, clipped to that day's end."""
+    out: dict[int, float] = {}
+    ivs = [iv for t in threads for iv in active_intervals(t)]
+    for i, (_k, s, e) in enumerate(days):
+        best = None
+        for a, b in ivs:
+            if a < e and b > s:
+                v = min(b, e)
+                if best is None or v > best:
+                    best = v
+        if best is not None:
+            out[i] = best
+    return out
+
+
+def _ld(threads: list[dict], days, lo: float) -> dict[str, float]:
+    return {str(i): round(v - lo, 1) for i, v in day_latest(threads, days).items()}
 
 
 # ---------------------------------------------------------------- compressed time axis
@@ -174,6 +218,7 @@ def build(doc: dict) -> dict:
     lo, hi, long_wait = w["since_epoch"], w["until_epoch"], w["long_wait_s"]
     threads = doc["threads"]
     by = {t["sid"]: t for t in threads}
+    days = local_days(lo, hi)
 
     groups: dict[str, list[dict]] = defaultdict(list)
     for t in threads:
@@ -214,9 +259,16 @@ def build(doc: dict) -> dict:
                     "wall": round(rw),
                     "agent": round(ra),
                     "iv": _ivs(main, lo),
+                    "ld": _ld(ths, days, lo),
                     "sub": sub_strip(subs, lo) if subs else [],
                     "subs": [
-                        {"title": s["title"] or "(untitled)", "t0": round(s["t0"] - lo, 1), "iv": _ivs(s, lo)} for s in subs
+                        {
+                            "title": s["title"] or "(untitled)",
+                            "t0": round(s["t0"] - lo, 1),
+                            "iv": _ivs(s, lo),
+                            "ld": _ld([s], days, lo),
+                        }
+                        for s in subs
                     ],
                 }
             )
@@ -233,6 +285,7 @@ def build(doc: dict) -> dict:
                         for t in ths
                     ],
                     "iv": [[*iv, i] for i, t in enumerate(ths) for iv in _ivs(t, lo)],
+                    "ld": _ld(ths, days, lo),
                     "sub": [],
                     "subs": [],
                 }
@@ -245,6 +298,7 @@ def build(doc: dict) -> dict:
                 "roots": len(pr["roots"]),
                 "n_sub": pr["n_sub"],
                 "st": {k: round(v) for k, v in by_state.items()},
+                "ld": _ld(pr["threads"], days, lo),
                 "rows": rows,
             }
         )
@@ -257,6 +311,7 @@ def build(doc: dict) -> dict:
         "span": rel(hi),
         "long": long_wait,
         "segs": [[rel(a), rel(b)] for a, b in segs],
+        "days": [[k, rel(a), rel(b)] for k, a, b in days],
         "states": STATES,
         "bin": BIN_S,
         "stack": stack_bins(threads, lo, hi, long_wait),
@@ -315,7 +370,28 @@ const lg=(c,t,o)=>`<span><i style="background:${c};${o?'opacity:'+o:''}"></i>${t
 document.getElementById('legend').innerHTML=lg(COL[0],'model working')+lg(COL[1],'tools')+lg(COL[3],'background job')+lg(COL[4],'waiting on S')+lg(PARK,'parked on S (30 min+)')+lg(COL[2],'waiting on subagent')+lg(COL[5],'other');
 const cv=document.getElementById('c'),hd=document.getElementById('head');
 const expanded=new Set();
-let W,X,segpx,SC,ticks=[];
+let W,X,segpx,SC,ticks=[],sel=-1,hov=null,DIM=1;
+const AMBER='#ffd24a',DIMA=.32;
+// default order, kept so a day can be selected and cleared without losing anything
+D.projects.forEach((p,i)=>{p.i=i;p.rows.forEach((r,j)=>{r.id=j;r.subs.forEach((s,k)=>{s.i=k})});p.base=p.rows.slice();p.rows.forEach(r=>{r.baseSubs=r.subs.slice()})});
+D.base=D.projects.slice();
+const dayAt=t=>D.days.findIndex(d=>t>=d[1]&&t<d[2]);
+function byDay(base){
+  if(sel<0)return base.slice();
+  const act=base.filter(x=>x.ld[sel]!=null).sort((a,b)=>b.ld[sel]-a.ld[sel]);
+  return [...act,...base.filter(x=>x.ld[sel]==null)]}
+function applySort(){
+  D.projects=byDay(D.base);
+  for(const p of D.projects){p.dim=sel>=0&&p.ld[sel]==null;
+    const big=byDay(p.base.filter(r=>!r.brief)),brief=p.base.filter(r=>r.brief);
+    p.rows=[...big,...brief];
+    for(const r of p.rows){r.dim=sel>=0&&r.ld[sel]==null;r.subs=byDay(r.baseSubs);for(const s of r.subs)s.dim=sel>=0&&s.ld[sel]==null}}}
+function setDay(i){sel=(i===sel||i<0)?-1:i;applySort();draw()}
+// x ranges of day i on the compressed axis (a day can span several segments)
+function dayRanges(i){const d=D.days[i],out=[];for(const s of segpx){const a=Math.max(s.a,d[1]),b=Math.min(s.b,d[2]);
+  if(b>a)out.push([LW+s.x0+(a-s.a)*SC,LW+s.x0+(b-s.a)*SC])}return out}
+const tint=(g,y0,h)=>{if(sel<0)return;g.fillStyle='rgba(255,210,74,.07)';for(const [x0,x1] of dayRanges(sel))g.fillRect(x0,y0,x1-x0,h)};
+const labelAt=(mx,my)=>{const ay=CH+PKH+6;if(my<ay+8||my>ay+30)return null;return ticks.find(t=>t.day&&mx>=t.x-2&&mx<=t.x+t.w+2)||null};
 function layout(){
   W=Math.max(900,document.documentElement.clientWidth)-2*PAD;
   const cw=W-LW,n=D.segs.length,work=D.segs.reduce((a,s)=>a+s[1]-s[0],0);
@@ -323,24 +399,24 @@ function layout(){
   segpx=D.segs.map(s=>{const o={a:s[0],b:s[1],x0:x,x1:x+(s[1]-s[0])*SC};x=o.x1+BRK;return o});
   X=t=>{for(let i=0;i<n;i++){const s=segpx[i];if(t<=s.b){if(t>=s.a)return LW+s.x0+(t-s.a)*SC;
     if(i==0)return LW;const p=segpx[i-1];return LW+p.x1+(t-p.b)/(s.a-p.b)*BRK}}return LW+segpx[n-1].x1};
-  let y=0;D.projects.forEach(p=>{p.y=y;y+=PH;p.rows.forEach((r,ri)=>{r.y=y;y+=RH;r.open=expanded.has(p.name+'|'+ri);
+  let y=0;D.projects.forEach(p=>{p.y=y;y+=PH;p.rows.forEach((r,ri)=>{r.y=y;y+=RH;r.open=expanded.has(p.name+'|'+r.id);
     if(r.open)r.subs.forEach(s=>{s.y=y;y+=SRH})});y+=GAP});D.H=y+4;
   // ticks: label text, x; accepted so that nothing overlaps or leaves its segment
   ticks=[];const occ=[];
   const fits=(L,R,x,w)=>x>=L+1&&x+w<=R-1&&!occ.some(o=>x<o[1]+4&&x+w>o[0]-4);
   const ctx=hd.getContext('2d');ctx.font='600 11px system-ui,sans-serif';
-  const put=(L,R,x,txt,strong,tick)=>{const w=ctx.measureText(txt).width;if(!fits(L,R,x,w))return false;occ.push([x,x+w]);ticks.push({x:x-0,txt,strong,tick});return true};
+  const put=(L,R,x,txt,strong,tick,t)=>{const w=ctx.measureText(txt).width;if(!fits(L,R,x,w))return false;occ.push([x,x+w]);const di=t==null?-1:dayAt(t);ticks.push({x:x-0,txt,strong,tick,w,t,di,day:di>=0});return true};
   const pxh=3600*SC,step=[1,2,3,6,12].find(k=>pxh*k>=40)||12;
   segpx.forEach(s=>{
     const L=LW+s.x0,R=LW+s.x1,p=parts(D.since+s.a);
     const full=`${p.weekday} ${p.hour}:${p.minute}`;
-    if(!put(L,R,L+2,full,true,false))put(L,R,L+2,p.weekday,true,false);
+    if(!put(L,R,L+2,full,true,false,s.a))put(L,R,L+2,p.weekday,true,false,s.a);
     let h0=Math.ceil((D.since+s.a)/3600)*3600;
     for(let e=h0;e<D.since+s.b;e+=3600){
       const q=parts(e),hr=+q.hour;if(hr%step&&hr!==0)continue;
       const x=X(e-D.since);if(x<L||x>R)continue;
       ticks.push({x,line:true,mid:hr===0});
-      if(hr===0)put(L,R,x+2,q.weekday,true,true);else put(L,R,x+2,p2(hr),false,true)}});
+      if(hr===0)put(L,R,x+2,q.weekday,true,true,e-D.since);else put(L,R,x+2,p2(hr),false,true)}});
 }
 function drawBreaks(g,h,withLabels){
   for(let i=0;i<segpx.length-1;i++){const x=LW+segpx[i].x1,w=BRK;
@@ -373,12 +449,14 @@ function drawHead(){
   g.fillStyle='#a4abb9';g.fillText('parked on S',8,py+8);
   g.fillStyle='#1b1e25';g.fillRect(LW,py,W-LW,PKH);
   g.fillStyle=PARK;for(let i=0;i<n;i++){const v=D.stack.park[i];if(v>0){const h=Math.max(1,v/pmax*PKH);g.fillRect(X(i*D.bin),py+PKH-h,Math.max(1,X((i+1)*D.bin)-X(i*D.bin)),h)}}
+  tint(g,0,HH-6);
   // axis
   const ay=CH+PKH+6;g.fillStyle='#2a2e38';g.fillRect(LW,ay,W-LW,1);
   for(const t of ticks){if(t.line){g.fillStyle=t.mid?'#3a3f4c':'#2a2e38';g.fillRect(t.x,ay,1,t.mid?7:4)}}
   g.textBaseline='alphabetic';
   for(const t of ticks){if(!t.txt)continue;g.font=t.strong?'600 11px system-ui,sans-serif':'10.5px system-ui,sans-serif';
-    g.fillStyle=t.strong?'#e6e8ee':'#8c93a3';g.fillText(t.txt,t.x,ay+22)}
+    g.fillStyle=t.day&&t.di===sel?AMBER:t.strong?'#e6e8ee':'#8c93a3';g.fillText(t.txt,t.x,ay+22);
+    if(t.day&&(t.di===sel||(hov!=null&&t.t===hov))){g.fillRect(t.x,ay+25,t.w,1)}}
   g.textBaseline='middle';
   drawBreaks(g,HH-6,true);
   // axis text again over the break mask is not needed: labels never enter breaks
@@ -389,17 +467,20 @@ function draw(){
   D.projects.forEach((p,pi)=>{g.fillStyle='#1b1e25';g.fillRect(0,p.y,W,PH);
     const rh=p.rows.reduce((a,r)=>a+RH+(r.open?r.subs.length*SRH:0),0);
     g.fillStyle=pi%2?'#171a20':'#191c22';g.fillRect(0,p.y+PH,W,rh)});
+  tint(g,0,D.H);
   for(const t of ticks)if(t.line){g.fillStyle=t.mid?'#ffffff14':'#ffffff08';g.fillRect(t.x,0,1,D.H)}
   const trunc=(t,mw)=>{let s=t;while(s.length>3&&g.measureText(s).width>mw)s=s.slice(0,-2);return s!==t?s.trimEnd()+'…':s};
   const bars=(iv,y,bh,k)=>{for(const v of iv){const s=D.states[v[2]];const x0=X(v[0]),x1=X(v[1]);
     const w=Math.max(x1-x0,s==='wait_s'||s==='harness'?0.5:1.2),parked=s==='wait_s'&&(v[1]-v[0])>=D.long;
-    g.globalAlpha=parked?0.55:s==='harness'?0.8:1;g.fillStyle=parked?PARK:COL[v[2]];
-    if(s==='wait_s'||s==='wait_other'||s==='harness')g.fillRect(x0,y+bh*0.3,w,bh*0.4);else g.fillRect(x0,y,w,bh)}g.globalAlpha=1};
+    g.globalAlpha=(parked?0.55:s==='harness'?0.8:1)*DIM;g.fillStyle=parked?PARK:COL[v[2]];
+    if(s==='wait_s'||s==='wait_other'||s==='harness')g.fillRect(x0,y+bh*0.3,w,bh*0.4);else g.fillRect(x0,y,w,bh)}g.globalAlpha=DIM};
   D.projects.forEach(p=>{
+    DIM=p.dim?DIMA:1;g.globalAlpha=DIM;
     g.font='600 13px system-ui,sans-serif';g.textAlign='left';g.fillStyle='#e6e8ee';
     const nm=trunc(p.name,LW-80);g.fillText(nm,8,p.y+PH/2);const nw=g.measureText(nm).width;
     g.font='12px system-ui,sans-serif';g.fillStyle='#a4abb9';g.fillText(fmtH(p.wall),8+nw+10,p.y+PH/2);
     p.rows.forEach(r=>{
+      DIM=p.dim||r.dim?DIMA:1;g.globalAlpha=DIM;
       g.font='11.5px system-ui,sans-serif';g.textAlign='left';
       const can=r.subs.length>0;
       let lab=r.brief?r.brief+' brief sessions':r.title;
@@ -411,7 +492,8 @@ function draw(){
       const bh=r.subs.length&&!r.open?10:14;bars(r.iv,r.y+3,bh);
       if(!r.open)for(const v of r.sub){const x0=X(v[0]),x1=X(v[1]),h=Math.max(1.5,Math.min(v[2],8));
         g.fillStyle=COL[v[3]];g.fillRect(x0,r.y+RH-2-h,Math.max(x1-x0,1),h)}
-      if(r.open)r.subs.forEach(s=>{g.font='11px system-ui,sans-serif';g.fillStyle='#8c93a3';const q=parts(D.since+s.t0),pre=q.weekday+' '+q.hour+':'+q.minute+'  ';g.fillStyle='#6f7788';g.fillText(pre,30,s.y+SRH/2);const pw=g.measureText(pre).width;g.fillStyle='#8c93a3';g.fillText(trunc(s.title,LW-44-pw),30+pw,s.y+SRH/2);bars(s.iv,s.y+3,10)})})});
+      if(r.open)r.subs.forEach(s=>{DIM=p.dim||s.dim?DIMA:1;g.globalAlpha=DIM;g.font='11px system-ui,sans-serif';g.fillStyle='#8c93a3';const q=parts(D.since+s.t0),pre=q.weekday+' '+q.hour+':'+q.minute+'  ';g.fillStyle='#6f7788';g.fillText(pre,30,s.y+SRH/2);const pw=g.measureText(pre).width;g.fillStyle='#8c93a3';g.fillText(trunc(s.title,LW-44-pw),30+pw,s.y+SRH/2);bars(s.iv,s.y+3,10)})})});
+  DIM=1;g.globalAlpha=1;
   drawBreaks(g,D.H,false);
 }
 draw();addEventListener('resize',draw);
@@ -440,9 +522,12 @@ cv.addEventListener('mousemove',e=>{
   if(html){tip.innerHTML=html;tip.style.display='block';place(e)}else tip.style.display='none'});
 cv.addEventListener('mouseleave',()=>tip.style.display='none');
 cv.addEventListener('click',e=>{const my=e.clientY-cv.getBoundingClientRect().top,{p,r,s}=rowAt(my);
-  if(r&&!s&&r.subs.length){const k=p.name+'|'+p.rows.indexOf(r);expanded.has(k)?expanded.delete(k):expanded.add(k);draw()}});
+  if(r&&!s&&r.subs.length){const k=p.name+'|'+r.id;expanded.has(k)?expanded.delete(k):expanded.add(k);draw()}});
 hd.addEventListener('mousemove',e=>{
   const rc=hd.getBoundingClientRect(),mx=e.clientX-rc.left,my=e.clientY-rc.top;let html=null;
+  const lt=labelAt(mx,my),nh=lt?lt.t:null;hd.style.cursor=lt?'pointer':'default';hd.title=lt?'sort by latest activity this day':'';
+  if(nh!==hov){hov=nh;drawHead()}
+  if(lt){tip.style.display='none';return}
   if(mx>=LW){
     for(let i=0;i<segpx.length-1;i++){const x=LW+segpx[i].x1;if(mx>=x&&mx<x+BRK){const gap=D.segs[i+1][0]-D.segs[i][1];
       html=`<b>Idle gap collapsed</b><div class="m">${fmtD(gap)} with no thread active<br>${fmtT(D.segs[i][1])} to ${fmtT(D.segs[i+1][0])}</div>`}}
@@ -450,6 +535,11 @@ hd.addEventListener('mousemove',e=>{
       const row=(l,c,v)=>`<div><span style="color:${c}">■</span> ${l} ${v.toFixed(1)}</div>`;
       html=`<div class="m">${fmtT(k*D.bin)}, mean threads over ${D.bin/60} min</div>`+LAYER.map(([key,l])=>row(l,COL[SI[key]],D.stack[key][k])).join('')+row('parked on S',PARK,D.stack.park[k])}}
   if(html){tip.innerHTML=html;tip.style.display='block';place(e)}else tip.style.display='none'});
-hd.addEventListener('mouseleave',()=>tip.style.display='none');
-if(location.hash==='#expand=first'){for(const p of D.projects)p.rows.forEach((r,i)=>{if(r.subs.length&&expanded.size===0){expanded.add(p.name+'|'+i)}});draw()}
+hd.addEventListener('mouseleave',()=>{tip.style.display='none';if(hov!=null){hov=null;drawHead()}});
+hd.addEventListener('click',e=>{const rc=hd.getBoundingClientRect(),lt=labelAt(e.clientX-rc.left,e.clientY-rc.top);if(lt)setDay(lt.di)});
+addEventListener('keydown',e=>{if(e.key==='Escape'&&sel>=0)setDay(-1)});
+{const H=new URLSearchParams(location.hash.slice(1));let go=false;
+  if(H.get('expand')==='first'){for(const p of D.projects)p.rows.forEach(r=>{if(r.subs.length&&expanded.size===0){expanded.add(p.name+'|'+r.id)}});go=true}
+  const di=D.days.findIndex(d=>d[0]===H.get('day'));if(di>=0){sel=di;applySort();go=true}
+  if(go)draw()}
 </script></body></html>'''

@@ -129,3 +129,68 @@ def test_render_is_self_contained():
     html = gantt.render(doc([thr("a", [(0, 600, "inference")], title="</script>x")]))
     assert "http://" not in html.replace("http://www.w3.org", "")
     assert "</script>x" not in html
+
+
+# ---------------------------------------------------------------- day sort keys
+
+# 2026-03-10 00:00 America/Denver (MDT, UTC-6) is 06:00 UTC
+D0 = 1773122400.0  # midnight starting 2026-03-10 local
+DAY = 86400.0
+
+
+def test_local_days_clip_and_zone():
+    days = gantt.local_days(D0 + 6 * H, D0 + 2 * DAY + 3 * H)
+    assert [d[0] for d in days] == ["2026-03-10", "2026-03-11", "2026-03-12"]
+    assert days[0][1] == D0 + 6 * H and days[0][2] == D0 + DAY  # clipped at the window start
+    assert days[2][2] == D0 + 2 * DAY + 3 * H  # and end
+    assert days[1][1:] == (D0 + DAY, D0 + 2 * DAY)
+
+
+def test_local_days_dst_day_is_23_hours():
+    # clocks go forward 2026-03-08 in Denver
+    days = gantt.local_days(D0 - 3 * DAY, D0)
+    sizes = {k: e - s for k, s, e in days}
+    assert sizes["2026-03-08"] == 23 * H
+
+
+def test_day_latest_per_day_and_ties_and_none():
+    days = gantt.local_days(D0, D0 + 3 * DAY)
+    a = thr("a", [(D0 + 1 * H, D0 + 2 * H, "inference"), (D0 + DAY + 5 * H, D0 + DAY + 6 * H, "tool")])
+    b = thr("b", [(D0 + 3 * H, D0 + 4 * H, "wait_background")])
+    c = thr("c", [(D0 + 9 * H, D0 + 10 * H, "wait_s"), (D0 + 10 * H, D0 + 11 * H, "subagent")])
+    assert gantt.day_latest([a], days) == {0: D0 + 2 * H, 1: D0 + DAY + 6 * H}
+    assert gantt.day_latest([a, b], days)[0] == D0 + 4 * H  # latest across threads
+    assert gantt.day_latest([c], days) == {}  # waiting on S / subagent never count
+    assert 2 not in gantt.day_latest([a, b], days)  # no activity that day: absent
+
+
+def test_day_latest_interval_crossing_midnight_counts_both_days_clipped():
+    days = gantt.local_days(D0, D0 + 3 * DAY)
+    t = thr("x", [(D0 + DAY - 1 * H, D0 + DAY + 2 * H, "inference")])
+    got = gantt.day_latest([t], days)
+    assert got == {0: D0 + DAY, 1: D0 + DAY + 2 * H}
+
+
+def test_build_emits_day_keys_for_projects_rows_and_subs():
+    d1 = D0 + DAY
+    threads = [
+        thr("old", [(D0 + H, D0 + 2 * H, "inference")], project="early"),
+        thr("new", [(d1 + H, d1 + 3 * H, "inference")], project="late"),
+        thr("s", [(d1 + 4 * H, d1 + 5 * H, "tool")], root="new", parent="new", kind="subagent", project=None),
+        thr("blip", [(D0 + 8 * H, D0 + 8 * H + 30, "inference")], project="early"),
+    ]
+    dc = {
+        "window": {"since_epoch": D0, "until_epoch": D0 + 2 * DAY, "long_wait_s": 1800.0},
+        "threads": threads,
+    }
+    d = gantt.build(dc)
+    assert [k for k, _a, _b in d["days"]] == ["2026-03-10", "2026-03-11"]
+    by = {p["name"]: p for p in d["projects"]}
+    assert by["early"]["ld"] == {"0": 8 * H + 30}
+    assert by["late"]["ld"] == {"1": DAY + 5 * H}  # includes its subagent
+    row = by["late"]["rows"][0]
+    assert row["ld"] == {"1": DAY + 5 * H}
+    assert row["subs"][0]["ld"] == {"1": DAY + 5 * H}
+    brief = by["early"]["rows"][-1]
+    assert brief["brief"] == 1
+    assert "1" not in by["early"]["ld"]  # nothing that day: key absent
