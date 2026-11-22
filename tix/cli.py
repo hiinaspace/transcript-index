@@ -1,12 +1,14 @@
 """tix — query S's transcript index.
 
-tix ingest [--only claude-code,codex,claude-ai,chatgpt,agentsview] [--force]
+tix ingest [--only claude-code,codex,claude-ai,chatgpt,agentsview] [--force] [--respan]
 tix usage  [--days 14 | --since DATE] [--until T] [--by project,model|session,loop,headless,hour,..]
            [--weekly] [--service S] [--model M] [--headless include|exclude|only]   ($, assumed prices)
 tix calibrate [--bar all|fable]     $ per 1% of weekly quota bar (needs `tix ingest --only quota`)
 tix wakes [SESSION] [--days 7] [--min-cost 5] [--calls]   $ by turn starter, ctx size
 tix search PHRASE [--service S] [--owner] [--no-tools] [--since DATE] [-n 20]
 tix words  [--since DATE] [--project P] [--service S] [--jsonl]
+tix util [--days 7 | --since T] [--until T] [--project P] [--session SID] [--by thread|session|project]
+         [--min-wall MIN] [--long-wait MIN] [--json]     wall-time split per thread (needs spans)
 tix stats
 tix sql "SELECT ..."
 """
@@ -62,7 +64,16 @@ def cmd_ingest(a):
 
     con = db.connect(a.db)
     only = set(a.only.split(",")) if a.only else None
-    run(con, only=only, force=a.force, workers=a.workers)
+    run(con, only=only, force=a.force, workers=a.workers, respan=a.respan)
+
+
+def cmd_util(a):
+    from . import util
+
+    con = db.connect(a.db, readonly=True)
+    rc = util.run(a, con)
+    if rc:
+        sys.exit(rc)
 
 
 GROUPS = report.GROUPS
@@ -524,6 +535,11 @@ def main(argv=None):
     s = sub.add_parser("ingest")
     s.add_argument("--only")
     s.add_argument("--force", action="store_true")
+    s.add_argument(
+        "--respan",
+        action="store_true",
+        help="re-parse live Claude Code/Codex logs to (back)fill spans; leaves exports alone",
+    )
     s.add_argument("--workers", type=int, default=6)
     s.set_defaults(f=cmd_ingest)
 
@@ -598,6 +614,29 @@ def main(argv=None):
     s.add_argument("--service")
     s.add_argument("--jsonl", action="store_true")
     s.set_defaults(f=cmd_words)
+
+    s = sub.add_parser(
+        "util",
+        help="where each thread's wall time went: inference, tools, subagents, waiting on S",
+    )
+    s.add_argument("--days", type=int, help="window length ending at --until (default 7)")
+    s.add_argument("--since", help="ISO date/time (UTC unless it carries an offset)")
+    s.add_argument("--until")
+    s.add_argument("--project")
+    s.add_argument("--session", help="session id prefix (its subagents come with it)")
+    s.add_argument("--by", choices=["thread", "session", "project"], default="thread")
+    s.add_argument(
+        "--min-wall", type=float, default=0.0, help="hide threads shorter than this (min)"
+    )
+    s.add_argument(
+        "--long-wait",
+        type=float,
+        default=30.0,
+        help="minutes: waits on S longer than this count as parked, not waiting",
+    )
+    s.add_argument("--no-titles", action="store_true")
+    s.add_argument("--json", action="store_true", help="one JSON object per row, seconds")
+    s.set_defaults(f=cmd_util)
 
     s = sub.add_parser("stats")
     s.set_defaults(f=cmd_stats)

@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from .model import Msg, Session, Usage, typed
+from .spans import ClaudeSpans, CodexSpans
 from .wake import turn_kind
 
 HOME = Path.home()
@@ -100,6 +101,7 @@ def parse_claude_code(path: str) -> Session | None:
     usage: dict[str, Usage] = {}
     cur_kind: str | None = "subagent" if is_sub else "start"
     turn_no = 0
+    sp = ClaudeSpans(is_sub)
     for d in _records(path):
         t = d.get("type")
         if t in ("custom-title", "ai-title"):
@@ -152,6 +154,7 @@ def parse_claude_code(path: str) -> Session | None:
         if d.get("entrypoint"):
             entry.add(d["entrypoint"])
         ts = _iso(d.get("timestamp"))
+        sp.feed(d, ts)
         msg = d.get("message") or {}
         side = bool(d.get("isSidechain")) and not is_sub
         effort = d.get("effort")
@@ -263,6 +266,7 @@ def parse_claude_code(path: str) -> Session | None:
             m.owner = False
     s.title = title
     s.usage = usage
+    s.spans = sp.finish()
     return s
 
 
@@ -307,6 +311,7 @@ def parse_codex(path: str, titles: dict[str, str] | None = None) -> Session | No
     records: list[Usage] = []
     counts: list[Usage] = []
     prev_total = None
+    cs: CodexSpans | None = None
     for d in _records(path):
         t = d.get("type")
         p = d.get("payload") or {}
@@ -339,9 +344,12 @@ def parse_codex(path: str, titles: dict[str, str] | None = None) -> Session | No
                 file=path,
                 title=(titles or {}).get(native),
             )
+            cs = CodexSpans(kind == "interactive")
+            cs.feed(d, ts)
             continue
-        if s is None:
+        if s is None or cs is None:
             continue
+        cs.feed(d, ts)
         if t == "turn_context":
             model = p.get("model") or model
             cm = (p.get("collaboration_mode") or {}).get("settings") or {}
@@ -407,6 +415,8 @@ def parse_codex(path: str, titles: dict[str, str] | None = None) -> Session | No
     # cumulative token_count events, which we difference.
     for u in records or counts:
         s.usage[u.key] = u
+    if cs is not None:
+        s.spans = cs.finish([u.ts for u in (records or counts) if u.ts])
     return s
 
 

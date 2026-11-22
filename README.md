@@ -21,6 +21,9 @@ uv run tix search "self-matching pgrep" --exact  # exact phrase only
 uv run tix search --project org-web --recent     # that project's newest sessions
 uv run tix search "duckdb fts" --service chatgpt,codex --owner
 uv run tix words --days 7 --project org-web      # S's own typed words
+uv run tix util --days 7 --min-wall 5            # where each thread's wall time went
+uv run tix util --by project --days 30 --json
+uv run tix ingest --respan                       # re-parse live logs to backfill spans
 uv run tix stats
 uv run tix sql "select ..."
 ```
@@ -67,3 +70,24 @@ Some text never counts. ChatGPT group chats label every message `user`, so autho
 ## Project mapping
 
 `tix ingest` re-runs the mapping each time from `~/org/tools/activity.py`'s `Mapper`. It looks at the session's cwd and touched paths first, then the agentsview project label, then project names S mentions in his own messages.
+
+## Time accounting (`tix util`)
+
+The `spans` table holds timed intervals per thread (a session or a subagent session), written by
+the parsers from raw records: `inference` (trigger to the last block of a response), `tool` (tool_use to
+its tool_result, paired by tool id; Agent calls carry the child session in `ref`), `background` (async
+launch to its notification, flagged `open` when none appears) and `wait` (end of turn to what started
+the next one, named as in `wake.py`). Stores ingested before spans existed get them via
+`tix ingest --respan`.
+
+`tix util` classifies every instant of a thread into exactly one state at query time, by priority:
+inference, tool (or `subagent` for a synchronous Agent call), `wait_background` (a background job is
+open and a notification ended the wait), waiting on S (split at `--long-wait`, default 30 min: longer
+means parked), other waits, and `gap` (unexplained harness time). Buckets sum to the thread's wall
+time. A parent's subagent time is not charged with the child's work; the `tree-inf-min` column adds the
+inference of a whole tree in agent-minutes, which can exceed wall time. `util%` is
+inference / (inference + tool + subagent + wait_background).
+
+Limits: Claude Code records no permission-prompt waits, so they sit inside the tool span. Codex has
+no background-job or child-link records, so only inference, tools (by `call_id`) and waits exist
+there; `wait_agent` counts as waiting on a subagent.

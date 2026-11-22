@@ -19,7 +19,13 @@ module-root = ""
 module-name = "tix"
 
 [dependency-groups]
-dev = ["pytest>=8.3", "ruff>=0.9", "ty>=0.0.1a1", "pre-commit>=4"]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.9",
+    "ty>=0.0.1a1",
+    "pre-commit>=4",
+    "hypothesis>=6.170.17",
+]
 
 [tool.ruff]
 line-length = 100

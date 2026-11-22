@@ -57,6 +57,20 @@ CREATE TABLE IF NOT EXISTS usage(
   turn_kind TEXT,             -- Claude Code: what started the turn (see wake.py); subagent calls = 'subagent'
   turn INTEGER                -- turn index within the session
 );
+-- Timed intervals per thread (a session or a subagent session), written at parse time.
+-- kind: inference | tool | background | wait. t0/t1 use the same ISO format as messages.ts.
+-- Sessions ingested before this table existed have no spans until re-parsed (tix ingest --respan).
+CREATE TABLE IF NOT EXISTS spans(
+  sid TEXT NOT NULL,
+  t0 TEXT NOT NULL,
+  t1 TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  name TEXT,                  -- model | tool name | what ended the wait (wake.turn_kind)
+  ref TEXT,                   -- child session sid for Agent calls
+  detail TEXT                 -- small JSON: bg, unpaired, open, task ids
+);
+CREATE INDEX IF NOT EXISTS spans_sid ON spans(sid, t0);
+CREATE INDEX IF NOT EXISTS spans_t0 ON spans(t0);
 CREATE TABLE IF NOT EXISTS quota(
   at TEXT PRIMARY KEY,        -- reading time (UTC iso)
   week_all REAL, week_fable REAL,   -- % of weekly bars
@@ -103,4 +117,5 @@ def connect(path: Path | str = DEFAULT_DB, readonly: bool = False) -> sqlite3.Co
 def drop_session(con: sqlite3.Connection, sid: str) -> None:
     con.execute("DELETE FROM messages WHERE sid=?", (sid,))
     con.execute("DELETE FROM usage WHERE sid=?", (sid,))
+    con.execute("DELETE FROM spans WHERE sid=?", (sid,))
     con.execute("DELETE FROM sessions WHERE sid=?", (sid,))

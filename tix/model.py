@@ -82,6 +82,18 @@ class Usage:
 
 
 @dataclass
+class Span:
+    """A timed interval in one thread (see tix/spans.py for the kinds)."""
+
+    t0: str
+    t1: str
+    kind: str  # inference | tool | background | wait
+    name: str | None = None  # model | tool name | what started the next turn
+    ref: str | None = None  # child session id for Agent calls and their background spans
+    detail: dict | None = None
+
+
+@dataclass
 class Session:
     sid: str
     service: str
@@ -98,6 +110,7 @@ class Session:
     msgs: list[Msg] = field(default_factory=list)
     usage: dict[str, Usage] = field(default_factory=dict)
     paths: Counter = field(default_factory=Counter)
+    spans: list[Span] = field(default_factory=list)
 
     def add(self, m: Msg) -> None:
         if m.text is None:
@@ -125,6 +138,7 @@ def write(con: sqlite3.Connection, s: Session, append_only: bool = False) -> str
         return "kept"
     con.execute("DELETE FROM messages WHERE sid=?", (s.sid,))
     con.execute("DELETE FROM usage WHERE sid=?", (s.sid,))
+    con.execute("DELETE FROM spans WHERE sid=?", (s.sid,))
     tss = [m.ts for m in s.msgs if m.ts]
     if not s.title:
         first = next((m.text for m in s.msgs if m.owner), None) or next(
@@ -163,6 +177,21 @@ def write(con: sqlite3.Connection, s: Session, append_only: bool = False) -> str
         [
             (s.sid, i, m.ts, m.role, m.kind, m.model, m.effort, m.text, int(m.owner), m.usage_key)
             for i, m in enumerate(s.msgs)
+        ],
+    )
+    con.executemany(
+        "INSERT INTO spans(sid, t0, t1, kind, name, ref, detail) VALUES (?,?,?,?,?,?,?)",
+        [
+            (
+                s.sid,
+                x.t0,
+                x.t1,
+                x.kind,
+                x.name,
+                x.ref,
+                json.dumps(x.detail, sort_keys=True, separators=(",", ":")) if x.detail else None,
+            )
+            for x in sorted(s.spans, key=lambda x: (x.t0, x.t1, x.kind, x.name or "", x.ref or ""))
         ],
     )
     # A usage key already owned by another session (e.g. a resumed Claude Code

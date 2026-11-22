@@ -107,10 +107,15 @@ def run(
     force: bool = False,
     workers=6,
     quick: bool = False,
+    respan: bool = False,
 ):
     want = lambda k: only is None or k in only  # noqa: E731
     if force:
         con.execute("DELETE FROM files")
+    elif respan:
+        # Spans come from raw records: force a re-parse of the live logs only.
+        con.execute("DELETE FROM files WHERE source IN ('cc-jsonl', 'codex-rollout')")
+        only = only or {"claude-code", "codex"}
     ex = export_files() if only != {"quota"} else {}
     if want("claude-code"):
         _log(_live(con, "claude-code", S.claude_code_files(), _parse_cc, "cc-jsonl", workers))
@@ -139,6 +144,9 @@ def run(
                 continue
             con.execute(
                 "DELETE FROM usage WHERE sid IN (SELECT sid FROM sessions WHERE source='agentsview')"
+            )
+            con.execute(
+                "DELETE FROM spans WHERE sid IN (SELECT sid FROM sessions WHERE source='agentsview')"
             )
             con.execute(
                 "DELETE FROM messages WHERE sid IN (SELECT sid FROM sessions WHERE source='agentsview')"
