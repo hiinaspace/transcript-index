@@ -75,6 +75,9 @@ name = "Seat (human in the model's chair)"
 base_url = "http://127.0.0.1:{port}/v1"
 env_key = "SEAT_API_KEY"
 wire_api = "responses"
+# the seat keeps the stream alive with events while a request or reply is held; this is the
+# backstop if it ever cannot (Codex's default is 5 minutes of silence)
+stream_idle_timeout_ms = 3600000
 '''
     (dest / "config.toml").write_text(toml)
     env = f"CODEX_HOME={dest} SEAT_API_KEY=seat-dummy-key"

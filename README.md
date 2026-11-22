@@ -102,6 +102,39 @@ stay separate. Caveat: a forked conversation that continues the parent's exact h
 
 The loop test against real Codex runs when `TIX_SEAT_CODEX=/path/to/codex` is set.
 
+### Pass-through: let a real model answer, with breakpoints
+
+```
+uv run tix seat serve --upstream http://MODEL-HOST:8080/v1 [--upstream-model NAME] [--upstream-key-env VAR] \
+    [--break all|reply|tool|free] [--break-tool 'bash*'] [--upstream-timeout 600]
+```
+
+The upstream is any OpenAI-compatible chat-completions base (llama.cpp server, vLLM, ollama `/v1`). The key is
+read from the named environment variable only; it is never written or shown. Every request still parks on the
+page. Per turn: **Send to model**, **Edit request** (raw JSON of the chat body that will be sent, plus a
+structured "Sent upstream" view next to "Received from harness" with a list of differences) and **Answer
+myself**. The reply streams into the page, then is held: **Release** (unchanged or edited: text, tool-call names and
+arguments), **Discard, answer myself**, or **Resend request**. Reasoning text (`reasoning_content`) is shown.
+Upstream failures are held too (retry, edit, answer, or pass the error on). Break modes (page selector or flag):
+`all` stops on every request and reply (default), `reply` on replies only, `tool` only when the reply has a tool
+call (optionally matching a glob; bare text matches as a substring), `free` never stops and only records.
+
+Wire mapping (upstream is chat-completions only): a chat-completions harness (pi) is forwarded verbatim except
+`model` and the stream flags. For Responses (Codex): instructions and developer items become one system message
+(later developer messages become user messages); function calls and outputs map to tool calls and `tool`
+messages; a namespaced function is sent as `<namespace>__<name>`; a freeform tool such as `apply_patch` is sent
+as a function with one string argument `input` (its grammar is appended to the description) and the call is
+mapped back to a freeform call. Dropped and listed on the page: built-in tool types (web_search, tool_search...),
+reasoning items (encrypted, no chat equivalent), other item types, image parts (placeholder text only) and
+fields with no chat equivalent (store, include, prompt_cache_key, text, client_metadata). `max_output_tokens`
+becomes `max_tokens`, `reasoning.effort` becomes `reasoning_effort`.
+
+Keeping harnesses alive during a hold: the seat sends bytes every 5 s. For Codex they must be real SSE events (a
+repeated `response.in_progress`); SSE comments do not reset Codex's stream idle timeout, and with comments only a
+20 s idle timeout made Codex reconnect. The generated Codex config also sets `stream_idle_timeout_ms = 3600000`.
+Pi needed nothing. Non-streaming harness requests cannot be kept alive. The reply is buffered and sent to the
+harness when released (or at once in `free` mode), not token by token. `--script` and `--upstream` are exclusive.
+
 ## Sources
 
 | source | what | sessions as |

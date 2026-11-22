@@ -132,7 +132,16 @@ def cmd_seat(a):
         print(r["command"])
         return
     cfg = str(a.config_dir or piconfig.default_dir())
-    server.main(a.host, a.port, a.script, a.allow_host, cfg, answer_timeout=a.timeout)
+    up = None
+    if a.upstream:
+        from .seat import upstream
+
+        try:
+            up = upstream.Config(a.upstream, a.upstream_model, a.upstream_key_env, a.upstream_timeout)
+        except ValueError as e:
+            raise SystemExit(f"tix seat: {e}") from None
+    server.main(a.host, a.port, a.script, a.allow_host, cfg, answer_timeout=a.timeout,
+                upstream_cfg=up, mode=a.break_mode, pattern=a.break_tool)
 
 
 GROUPS = report.GROUPS
@@ -731,6 +740,15 @@ def main(argv=None):
     x.add_argument("--script", metavar="FILE", help="JSON list of replies; answers turns with no human")
     x.add_argument("--config-dir", help="pi config dir to show in the page's start command")
     x.add_argument("--timeout", type=float, default=3600.0, help="seconds to wait for an answer")
+    x.add_argument("--upstream", metavar="URL", help="OpenAI-compatible chat-completions base, e.g. http://host:8080/v1; "
+                   "requests can then be sent to that model from the page")
+    x.add_argument("--upstream-model", default="", help="model name to send (default: the first one /models lists)")
+    x.add_argument("--upstream-key-env", default="", metavar="VAR",
+                   help="environment variable holding the upstream API key (never written anywhere)")
+    x.add_argument("--upstream-timeout", type=float, default=600.0, help="seconds of upstream silence before giving up")
+    x.add_argument("--break", dest="break_mode", choices=["all", "reply", "tool", "free"], default="all",
+                   help="all: stop on every request and reply; reply: replies only; tool: replies with a tool call; free: never")
+    x.add_argument("--break-tool", default="", metavar="PATTERN", help="with --break tool: only tool names matching this glob")
     x = ss.add_parser("pi-config", help="write an isolated pi config dir and print the launch command")
     x.add_argument("--dir", help="default: a private dir under the system temp dir")
     x.add_argument("--port", type=int, default=8791)

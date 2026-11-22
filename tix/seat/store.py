@@ -8,6 +8,11 @@ Normalized request (produced by a wire adapter):
   {wire, model, system: str, tools: [{name, description, parameters}],
    messages: [{role, text, tool_calls: [{id, name, arguments}], tool_call_id, name}],
    params: {...everything else sent...}, headers: {...redacted...}, raw: <exact body text>}
+A turn also has a `phase` while it is waiting. Without an upstream it is always `request_hold`
+(waiting for the human). With one: request_hold, streaming (the model is answering), reply_hold
+(the model's reply is complete and held), upstream_error. `rev` counts changes to the turn so the
+page can refetch it. Actions from the page (send, release, answer, resend, stop) are posted with
+`post_action` and consumed by the handler thread that owns the turn with `wait_action`.
 Normalized reply (consumed by a wire adapter):
   {text: str, reasoning: str, tool_calls: [{name, arguments: str|dict, id?, kind?, namespace?}],
    finish_reason: str|None,
@@ -67,6 +72,7 @@ class Store:
         self._clock = clock
         self._alias: dict[str, str] = {}   # raw conversation key -> thread key
         self._last: dict[str, int] = {}    # thread key -> id of its latest turn
+        self._actions: dict[int, dict] = {}
 
     def _bump(self):
         self._version += 1
@@ -126,6 +132,12 @@ class Store:
                 "prev_id": before[-1]["id"] if before else None,
                 "sizes": sizes(request),
                 "reply": None,
+                "phase": "request_hold",
+                "rev": 0,
+                "upstream": None,     # what will be / was sent upstream (see passthrough.py)
+                "partial": None,      # the model's reply so far while streaming
+                "model_reply": None,  # the model's reply as received, when it was edited or discarded
+                "source": None,       # how the final reply came about: model, model-edited, human, error
             }
             self._turns.append(turn)
             self._last[thread] = turn["id"]
@@ -150,12 +162,15 @@ class Store:
             if t["state"] != WAITING:
                 return False
             t["state"] = ABANDONED
+            t["phase"] = "done"
             t["answered_at"] = self._clock()
+            t["rev"] += 1
+            self._actions.pop(tid, None)
             self._bump()
             return True
 
     # -- page / script side
-    def answer(self, tid: int, reply: dict) -> bool:
+    def answer(self, tid: int, reply: dict, source: str = "human", model_reply: dict | None = None) -> bool:
         with self._cv:
             if not 1 <= tid <= len(self._turns):
                 return False
@@ -163,10 +178,65 @@ class Store:
             if t["state"] != WAITING:
                 return False
             t["reply"] = reply
+            t["source"] = source
+            if model_reply is not None:
+                t["model_reply"] = model_reply
             t["state"] = ANSWERED
+            t["phase"] = "done"
+            t["partial"] = None
             t["answered_at"] = self._clock()
+            t["rev"] += 1
+            self._actions.pop(tid, None)
             self._bump()
             return True
+
+    # -- pass-through: handler thread side
+    def update(self, tid: int, **fields) -> None:
+        """Set turn fields (phase, upstream, partial, model_reply) and wake the page."""
+        with self._cv:
+            t = self._turns[tid - 1]
+            t.update(fields)
+            t["rev"] += 1
+            self._bump()
+
+    def update_upstream(self, tid: int, **fields) -> None:
+        with self._cv:
+            t = self._turns[tid - 1]
+            t["upstream"] = {**(t["upstream"] or {}), **fields}
+            t["rev"] += 1
+            self._bump()
+
+    def wait_action(self, tid: int, timeout: float) -> dict | None:
+        end = self._clock() + timeout
+        with self._cv:
+            while tid not in self._actions:
+                left = end - self._clock()
+                if left <= 0 or self._turns[tid - 1]["state"] != WAITING:
+                    return None
+                self._cv.wait(min(left, 0.25))
+            return self._actions.pop(tid)
+
+    def clear_action(self, tid: int) -> None:
+        with self._cv:
+            self._actions.pop(tid, None)
+
+    # -- pass-through: page side
+    def post_action(self, tid: int, action: dict, phases: tuple[str, ...]) -> bool:
+        """Queue an action for the handler of a waiting turn that is in one of `phases`."""
+        with self._cv:
+            if not 1 <= tid <= len(self._turns):
+                return False
+            t = self._turns[tid - 1]
+            if t["state"] != WAITING or t["phase"] not in phases or tid in self._actions:
+                return False
+            self._actions[tid] = action
+            self._bump()
+            return True
+
+    def touch(self) -> None:
+        """Wake long-polls after a change outside any turn (the break mode)."""
+        with self._cv:
+            self._bump()
 
     def waiting_ids(self) -> list[int]:
         with self._cv:
@@ -195,7 +265,8 @@ class Store:
         req = t["request"]
         last = req["messages"][-1] if req["messages"] else None
         return {
-            "id": t["id"], "state": t["state"], "conv": req_conv(t), "conv_label": t["request"].get("conv_label", ""), "created": t["created"],
+            "id": t["id"], "state": t["state"], "phase": t["phase"], "rev": t["rev"], "source": t["source"],
+            "conv": req_conv(t), "conv_label": t["request"].get("conv_label", ""), "created": t["created"],
             "reply": rs,
             "last_role": last["role"] if last else None,
             "last_text": ((last.get("text") or "")[:80] if last else ""),

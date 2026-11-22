@@ -9,7 +9,13 @@ Page API (same-origin JSON, Host and Origin checked):
   GET  /api/info              {model, port, pi_command, config_dir}
   GET  /api/turns?since=V&wait=S   long-poll: {version, turns: [summaries]}
   GET  /api/turn/N            one turn in full
-  POST /api/turn/N/reply      {text, tool_calls, finish_reason, delay_ms, error}
+  POST /api/turn/N/reply      {text, tool_calls, finish_reason, delay_ms, error}   (answer by hand)
+  With --upstream (see passthrough.py):
+  POST /api/turn/N/send       {body?}   forward to the model, optionally an edited chat body
+  POST /api/turn/N/release    {reply?}  let the held reply (optionally edited) go to the harness
+  POST /api/turn/N/resend     go back to the request hold
+  POST /api/turn/N/stop       stop the upstream stream, holding what has arrived
+  POST /api/mode              {mode, pattern}
 Loopback only by default; Host must be a loopback name (DNS-rebinding guard, same as tix serve).
 """
 
@@ -27,6 +33,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from ..serve import allowed_hosts, host_name
+from . import passthrough, upstream
 from . import store as store_mod
 from . import wire_openai as wire
 from . import wire_responses
@@ -37,9 +44,18 @@ WEB = Path(__file__).parent / "web"
 MAX_BODY = 64 * 1024 * 1024
 MAX_REPLY = 1024 * 1024
 FINISH = {None, "", "stop", "tool_calls", "length", "content_filter"}
-KEEPALIVE = 10.0
+KEEPALIVE = 5.0
+MAX_SEND = 16 * 1024 * 1024
 
 
+ACTIONS = {   # page action -> turn phases that accept it
+    "send": ("request_hold", "upstream_error"),
+    "release": ("reply_hold", "upstream_error"),
+    "resend": ("reply_hold", "upstream_error"),
+    "stop": ("streaming",),
+    "answer": ("request_hold", "reply_hold", "upstream_error"),
+}
+ENDPOINTS = ("reply", "send", "release", "resend", "stop")
 wire_openai_BadRequest = wire.BadRequest  # noqa: N816  (both adapters raise this one)
 
 
@@ -106,7 +122,7 @@ def clean_reply(d) -> dict:
 
 class Seat:
     def __init__(self, *, model="seat", port=0, answer_timeout=3600.0, config_dir="",
-                 allow_hosts=(), bind="127.0.0.1", log=None):
+                 allow_hosts=(), bind="127.0.0.1", log=None, upstream_cfg=None, mode="all", pattern=""):
         self.store = store_mod.Store()
         self.model = model
         self.port = port
@@ -116,12 +132,24 @@ class Seat:
         self.log = log or (lambda m: print(m, file=sys.stderr, flush=True))
         self.stop = threading.Event()
         self.boot = uuid.uuid4().hex[:8]
+        self.upstream = upstream_cfg
+        self._mode = (mode, pattern)
+
+    def mode(self) -> tuple[str, str]:
+        return self._mode
+
+    def set_mode(self, mode: str, pattern: str = "") -> None:
+        if mode not in upstream.MODES:
+            raise BadReply(f"mode must be one of {', '.join(upstream.MODES)}")
+        self._mode = (mode, pattern.strip()[:200])
+        self.store.touch()
 
     def info(self) -> dict:
         cmd = (f"PI_CODING_AGENT_DIR={self.config_dir} PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 "
                f"PI_TELEMETRY=0 pi --provider seat --model {self.model}") if self.config_dir else ""
         return {"model": self.model, "port": self.port, "boot": self.boot, "config_dir": self.config_dir,
-                "pi_command": cmd}
+                "pi_command": cmd, "upstream": self.upstream.info() if self.upstream else None,
+                "mode": self._mode[0], "pattern": self._mode[1], "modes": upstream.MODE_HELP}
 
 
 class ScriptAnswerer(threading.Thread):
@@ -239,28 +267,53 @@ def make_handler(seat: Seat):
             try:
                 if path in WIRES:
                     return self._model_call(WIRES[path])
-                if path.startswith("/api/turn/") and path.endswith("/reply"):
-                    if not self._origin_ok():
-                        return
-                    if "json" not in self.headers.get("Content-Type", ""):
-                        return self._json(415, {"error": "json only"})
-                    raw = self._body(MAX_REPLY)
-                    if raw is None:
-                        return
-                    tid = int(path.split("/")[3])
-                    try:
-                        reply = clean_reply(json.loads(raw))
-                    except (BadReply, ValueError) as e:
-                        return self._json(400, {"error": str(e)})
-                    if not st.answer(tid, reply):
-                        return self._json(409, {"error": "turn is not waiting"})
-                    return self._json(200, {"ok": True})
+                if path == "/api/mode" or (path.startswith("/api/turn/") and path.rsplit("/", 1)[1] in ENDPOINTS):
+                    return self._page_action(path)
                 seat.log(f"seat: unhandled POST {path}")
                 self._json(404, {"error": "not found"})
             except (ValueError, IndexError):
                 self._json(400, {"error": "bad request"})
             except (BrokenPipeError, ConnectionResetError):
                 pass
+
+        def _page_action(self, path):
+            if not self._origin_ok():
+                return
+            if "json" not in self.headers.get("Content-Type", ""):
+                return self._json(415, {"error": "json only"})
+            raw = self._body(MAX_SEND)
+            if raw is None:
+                return
+            try:
+                data = json.loads(raw or b"{}")
+                if not isinstance(data, dict):
+                    raise BadReply("body must be an object")
+                if path == "/api/mode":
+                    seat.set_mode(str(data.get("mode", "")), str(data.get("pattern", "")))
+                    return self._json(200, {"ok": True})
+                tid, op = int(path.split("/")[3]), path.rsplit("/", 1)[1]
+                if op == "reply":
+                    reply = clean_reply(data)
+                    if not seat.upstream:
+                        return self._json(200, {"ok": True}) if st.answer(tid, reply) \
+                            else self._json(409, {"error": "turn is not waiting"})
+                    action = {"op": "answer", "reply": reply}
+                elif not seat.upstream:
+                    return self._json(404, {"error": "no upstream configured"})
+                elif op == "send":
+                    b = data.get("body")
+                    if b is not None and (not isinstance(b, dict) or not isinstance(b.get("messages"), list)):
+                        raise BadReply("body must be a chat-completions object with a messages list")
+                    action = {"op": "send", "body": b}
+                elif op == "release":
+                    action = {"op": "release", "reply": clean_reply(data["reply"]) if data.get("reply") is not None else None}
+                else:
+                    action = {"op": op}
+            except (BadReply, ValueError, KeyError) as e:
+                return self._json(400, {"error": str(e)})
+            if not st.post_action(tid, action, ACTIONS[action["op"]]):
+                return self._json(409, {"error": f"turn is not in a phase that accepts {action['op']}"})
+            self._json(200, {"ok": True})
 
         # -- the model endpoint
         def _model_call(self, wire):
@@ -283,25 +336,43 @@ def make_handler(seat: Seat):
                 self.end_headers()
                 self.close_connection = True
             reply = None
+            source, model_reply = "human", None
             deadline = time.monotonic() + seat.answer_timeout
             last_ka = time.monotonic()
+            created = int(time.time())
+
+            def tick():
+                nonlocal last_ka
+                if seat.stop.is_set() or time.monotonic() > deadline or self._client_gone():
+                    raise passthrough.Abort
+                if streaming and time.monotonic() - last_ka > KEEPALIVE:
+                    self.wfile.write(wire.keepalive(model=seat.model, rid=rid, created=created))
+                    self.wfile.flush()
+                    last_ka = time.monotonic()
+
             try:
-                while reply is None:
-                    reply = st.wait_answer(tid, 0.5)
-                    if reply is not None:
-                        break
-                    if seat.stop.is_set() or time.monotonic() > deadline or self._client_gone():
+                if seat.upstream:
+                    try:
+                        reply, source, model_reply = passthrough.run(seat, tid, tick)
+                    except passthrough.Abort:
                         st.abandon(tid)
-                        break
-                    if streaming and time.monotonic() - last_ka > KEEPALIVE:
-                        self.wfile.write(b": waiting for the model\n\n")
-                        self.wfile.flush()
-                        last_ka = time.monotonic()
+                    else:
+                        st.answer(tid, reply, source, model_reply)
+                else:
+                    while reply is None:
+                        reply = st.wait_answer(tid, 0.5)
+                        if reply is not None:
+                            break
+                        try:
+                            tick()
+                        except passthrough.Abort:
+                            st.abandon(tid)
+                            break
                 if reply is None:
                     if not streaming:
                         self._json(504, {"error": {"message": "seat: no answer"}})
                     return
-                kw = dict(model=seat.model, rid=rid, created=int(time.time()),
+                kw = dict(model=seat.model, rid=rid, created=created,
                           request_tokens=st.get(tid)["sizes"]["approx_tokens"], id_prefix=f"call_{tid}")
                 if streaming:
                     for frame, pause in wire.encode_reply(reply, **kw):
@@ -333,10 +404,14 @@ def start(seat: Seat, host="127.0.0.1", port=0) -> Server:
 
 
 def main(host="127.0.0.1", port=8791, script=None, allow_hosts=(), config_dir="", model="seat",
-         answer_timeout=3600.0):
+         answer_timeout=3600.0, upstream_cfg=None, mode="all", pattern=""):
+    if script and upstream_cfg:
+        raise SystemExit("tix seat: --script and --upstream are exclusive")
     seat = Seat(model=model, port=port, answer_timeout=answer_timeout, config_dir=config_dir,
-                allow_hosts=allow_hosts, bind=host)
+                allow_hosts=allow_hosts, bind=host, upstream_cfg=upstream_cfg, mode=mode, pattern=pattern)
     srv = start(seat, host, port)
+    if upstream_cfg:
+        print(f"tix seat: upstream {upstream_cfg.display()}, break mode {mode!r}", file=sys.stderr)
     if script:
         replies = json.loads(Path(script).read_text())
         ScriptAnswerer(seat, replies).start()

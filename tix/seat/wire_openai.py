@@ -125,6 +125,11 @@ def _usage(request_tokens: int, reply: dict) -> dict:
     return {"prompt_tokens": request_tokens, "completion_tokens": c, "total_tokens": request_tokens + c}
 
 
+def keepalive(**_) -> bytes:
+    """Bytes that keep an idle stream open while the page holds the request or reply."""
+    return b": waiting for the model\n\n"
+
+
 def _frame(obj) -> bytes:
     return b"data: " + json.dumps(obj, separators=(",", ":")).encode() + b"\n\n"
 

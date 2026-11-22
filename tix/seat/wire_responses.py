@@ -217,6 +217,14 @@ def _response(rid, model, created, status, output=(), usage=None, extra=None) ->
     return r
 
 
+def keepalive(*, model: str, rid: str, created: int) -> bytes:
+    """A real `response.in_progress` event. SSE comments do not work for Codex: its stream idle
+    timeout is reset only by events the SSE parser yields, and comments never reach it."""
+    return (b"event: response.in_progress\ndata: " + json.dumps(
+        {"type": "response.in_progress", "sequence_number": 0,
+         "response": _response(rid, model, created, "in_progress")}, separators=(",", ":")).encode() + b"\n\n")
+
+
 def encode_reply(reply: dict, *, model: str, rid: str, created: int, request_tokens: int = 0,
                  id_prefix: str = "call") -> Iterator[tuple[bytes, float]]:
     delay = max(0, int(reply.get("delay_ms") or 0)) / 1000.0

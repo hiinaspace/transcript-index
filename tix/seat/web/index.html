@@ -141,6 +141,17 @@ section.composer .ch2 { position: sticky; top: 0; background: var(--panel); padd
 .sysp { border-top: 1px solid var(--line); padding-top: 6px; margin-top: 6px; }
 .sysp:first-child { border-top: 0; margin-top: 0; padding-top: 0; }
 .sysp .lab { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+.modebar { margin: 0 12px 8px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.modebar[hidden] { display: none; }
+.modebar select { max-width: 100%; } .modebar input { width: 9em; }
+.row2 { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+.row2 .seg { margin-left: 0; }
+.btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0; }
+.live { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; margin: 10px 0; min-height: 4em; }
+.live pre.r, .given pre.r { color: var(--muted); font-style: italic; }
+.tag { font-size: 10px; border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; color: var(--muted); font-weight: 400; letter-spacing: 0; text-transform: none; }
+.tag.edit { color: var(--new-line); border-color: var(--new-line); }
+details.notes { margin-top: 6px; font-size: 12px; color: var(--muted); } details.notes li { margin: 2px 0; }
 #hsplit { display: none; }
 .waiting-line { display: flex; gap: 8px; align-items: center; color: var(--muted); margin: 14px 0; }
 
@@ -152,6 +163,7 @@ section.composer .ch2 { position: sticky; top: 0; background: var(--panel); padd
   #turnlist li { flex: none; max-width: 190px; }
   #turnlist li button { width: auto; margin: 0; }
   #conv { margin: 4px 8px; width: auto; max-width: 45%; }
+  .modebar { margin: 4px 8px; }
   #conn { flex-basis: 100%; padding: 2px 8px; }
   main { padding: 0 12px 24px; }
   .head { position: static; }
@@ -183,6 +195,7 @@ section.composer .ch2 { position: sticky; top: 0; background: var(--panel); padd
   <aside>
     <h2>Turns</h2>
     <select id="conv" aria-label="thread filter" hidden></select>
+    <div class="modebar" id="modebar" hidden></div>
     <ol id="turnlist"></ol>
     <div id="conn" hidden>server not reachable, retrying</div>
   </aside>
@@ -211,7 +224,7 @@ const fmtT = (t) => new Date(t * 1000).toLocaleTimeString([], { hour12: false })
 const tryJSON = (s) => { try { return [true, JSON.parse(s)]; } catch { return [false, null]; } };
 const pretty = (v) => JSON.stringify(v, null, 2);
 
-const S = { conv: "", info: null, version: -1, turns: [], sel: null, follow: true, detail: new Map(), raw: false, drafts: new Map(), boot: "" };
+const S = { view: "received", conv: "", info: null, version: -1, turns: [], sel: null, follow: true, detail: new Map(), raw: false, drafts: new Map(), boot: "" };
 
 // ---- drafts survive reloads (per server run), never lost on re-render
 function saveDrafts() {
@@ -221,7 +234,7 @@ function loadDrafts() {
   try { S.drafts = new Map(JSON.parse(localStorage.getItem("seat-drafts-" + S.boot) || "[]")); } catch {}
 }
 function draftFor(id) {
-  if (!S.drafts.has(id)) S.drafts.set(id, { text: "", finish: "auto", speed: "0", calls: [], seq: 0 });
+  if (!S.drafts.has(id)) S.drafts.set(id, { text: "", finish: "auto", speed: "0", calls: [], seq: 0, manual: false, editing: false, body: null, reply: null, orig: "" });
   return S.drafts.get(id);
 }
 
@@ -249,7 +262,7 @@ async function onTurns(turns) {
   S.turns = turns;
   for (const t of turns) {
     const o = old.find((x) => x.id === t.id);
-    if (o && o.state !== t.state) S.detail.delete(t.id);
+    if (o && (o.state !== t.state || o.rev !== t.rev)) S.detail.delete(t.id);
   }
   $("#empty").hidden = turns.length > 0;
   $("#app").hidden = turns.length === 0;
@@ -275,15 +288,18 @@ async function select(id, user) {
   renderTimeline();
   const t = await getDetail(id);
   if (S.sel !== id) return;
-  const key = id + ":" + t.state + ":" + S.raw;
-  if (shown && shown.key === key) return;
+  const key = id + ":" + t.state + ":" + t.phase + ":" + S.raw + ":" + S.view;
+  if (shown && shown.key === key) { if (t.phase === "streaming") renderLive(t); return; }
   const sameTurn = shown && shown.id === id;
-  const ckey = id + ":" + t.state;
+  const ckey = id + ":" + t.state + ":" + t.phase;
   const newComposer = !shown || shown.ckey !== ckey;
   shown = { id, key, ckey };
   renderMain(t, !sameTurn || user);
   if (newComposer) renderComposer(t);
 }
+const PHASE_LABEL = { request_hold: "request held", streaming: "model replying", reply_hold: "reply held", upstream_error: "upstream error" };
+const SRC_SHORT = { model: "model", "model-edited": "model, edited", human: "by hand", error: "upstream error" };
+const SRC_LONG = { model: "from the model, unchanged", "model-edited": "from the model, edited by you", human: "answered by hand", error: "upstream error passed on" };
 function renderTimeline() {
   const ol = $("#turnlist");
   const convs = [...new Map(S.turns.map((t) => [t.conv, t.conv_label])).entries()];
@@ -299,8 +315,8 @@ function renderTimeline() {
     h("button", { onclick: () => select(t.id, true), title: `${t.n_messages} messages, about ${t.approx_tokens} tokens` },
       h("div", { class: "l1" }, h("span", { class: "dot " + t.state }), h("b", {}, "#" + t.id),
         h("span", { class: "muted" }, fmtT(t.created)), convs.length > 1 && h("span", { class: "ctag" }, "T" + idx.get(t.conv))),
-      h("div", { class: "l2" }, t.state === "waiting" ? "waiting for you" : t.state === "abandoned" ? "harness hung up"
-        : "replied: " + t.reply)))));
+      h("div", { class: "l2" }, t.state === "waiting" ? (PHASE_LABEL[t.phase] || "waiting for you") : t.state === "abandoned" ? "harness hung up"
+        : "replied: " + t.reply + (t.source && t.source !== "human" ? " (" + SRC_SHORT[t.source] + ")" : ""))))));
 }
 
 function setKids(el, ...kids) { el.replaceChildren(...kids.flat().filter((k) => k != null && k !== false)); }
@@ -373,17 +389,36 @@ function renderMsgs(t) {
   });
   return out;
 }
+function clientSizes(req) {
+  const sys = (req.system || "").length, tools = JSON.stringify(req.tools.map((x) => x.raw || [x.name, x.description, x.parameters])).length;
+  const msgs = req.messages.reduce((n, m) => n + (m.text || "").length + (m.tool_calls || []).reduce((k, c) => k + c.name.length + String(c.arguments).length, 0), 0);
+  return { system_chars: sys, tools_chars: tools, messages_chars: msgs, body_bytes: 0, approx_tokens: Math.ceil((sys + tools + msgs) / 4) };
+}
 function renderMain(t, scroll) {
-  const req = t.request, sz = t.sizes;
+  const u = t.upstream, sentView = !!u && S.view === "sent";
+  const up = u && (u.sent || u);
+  const req = sentView ? up.view : t.request;
+  const sz = sentView ? clientSizes(req) : t.sizes;
+  const pt = sentView ? { id: t.id, request: req, new_from: 0, prev_id: null, prefix_changed: false } : t;
   const tot = Math.max(1, sz.system_chars + sz.tools_chars + sz.messages_chars);
   const w = (n) => `width:${(100 * n / tot).toFixed(2)}%`;
   const params = Object.entries(req.params).map(([k, v]) => { const full = k + "=" + (typeof v === "object" ? JSON.stringify(v) : v); return h("span", { class: "chip", title: full }, full); });
+  const setView = (v) => { S.view = v; select(S.sel, false); };
   const head = h("div", { class: "head" },
     h("div", { class: "row" }, h("span", { class: "title" }, "Turn #" + t.id), h("span", { class: "muted" }, fmtT(t.created)),
-      h("span", { class: "muted" }, `model "${req.model}", ${req.wire}`),
+      h("span", { class: "muted" }, sentView ? `to ${u.url}, model "${u.model}", openai-chat` : `model "${req.model}", ${req.wire}`),
       h("span", { class: "seg" },
         h("button", { "aria-pressed": !S.raw, onclick: () => { S.raw = false; select(S.sel, false); } }, "Structured"),
         h("button", { "aria-pressed": S.raw, onclick: () => { S.raw = true; select(S.sel, false); } }, "Raw"))),
+    u && h("div", { class: "row2" },
+      h("span", { class: "seg" },
+        h("button", { "aria-pressed": !sentView, onclick: () => setView("received") }, "Received from harness"),
+        h("button", { "aria-pressed": sentView, onclick: () => setView("sent") }, u.sent ? "Sent upstream" : "To be sent upstream")),
+      u.sent && u.sent.edited && h("span", { class: "tag edit" }, "edited by you"),
+      !u.notes.length && h("span", { class: "muted" }, "same as received")),
+    u && u.notes.length > 0 && h("details", { class: "notes" },
+      h("summary", {}, `${u.notes.length} difference${u.notes.length > 1 ? "s" : ""} between received and sent`),
+      h("ul", {}, u.notes.map((n) => h("li", {}, n)))),
     h("div", { class: "chips" }, params),
     h("div", { class: "bar", title: "share of characters" }, h("i", { class: "s", style: w(sz.system_chars) }),
       h("i", { class: "t", style: w(sz.tools_chars) }), h("i", { class: "m", style: w(sz.messages_chars) })),
@@ -391,20 +426,20 @@ function renderMain(t, scroll) {
       h("span", {}, h("b", {}, "system "), fmtN(sz.system_chars) + " chars"),
       h("span", {}, h("b", {}, "tools "), fmtN(sz.tools_chars) + " chars"),
       h("span", {}, h("b", {}, "messages "), fmtN(sz.messages_chars) + " chars"),
-      h("span", {}, "about " + fmtN(sz.approx_tokens) + " tokens (chars/4), " + fmtN(sz.body_bytes) + " bytes sent")));
+      h("span", {}, "about " + fmtN(sz.approx_tokens) + " tokens (chars/4)" + (sz.body_bytes ? ", " + fmtN(sz.body_bytes) + " bytes sent" : ""))));
   let body;
   if (S.raw) {
-    const [ok, val] = tryJSON(req.raw);
+    const [ok, val] = sentView ? [true, up.body] : tryJSON(req.raw);
     body = h("div", {},
-      h("h2", { style: "margin:4px 0" }, "Headers"), h("div", { id: "raw" }, h("pre", {}, Object.entries(req.headers).map(([k, v]) => `${k}: ${v}`).join("\n"))),
-      h("h2", { style: "margin:14px 0 4px" }, "Body, exactly as received"), h("div", { id: "raw" }, h("pre", {}, ok ? pretty(val) : req.raw)));
+      !sentView && [h("h2", { style: "margin:4px 0" }, "Headers"), h("div", { id: "raw" }, h("pre", {}, Object.entries(req.headers).map(([k, v]) => `${k}: ${v}`).join("\n")))],
+      h("h2", { style: "margin:14px 0 4px" }, sentView ? "Body sent upstream" : "Body, exactly as received"), h("div", { id: "raw" }, h("pre", {}, ok ? pretty(val) : req.raw)));
   } else {
     body = h("div", {},
       h("details", { class: "blk" }, h("summary", {}, "System prompt", h("span", { class: "muted" }, fmtN(sz.system_chars) + " chars" + ((req.system_parts || []).length > 1 ? `, ${req.system_parts.length} parts` : ""))),
         h("div", { class: "body" }, (req.system_parts || []).length ? req.system_parts.map((p) => h("div", { class: "sysp" }, h("div", { class: "lab" }, p.role + " · " + fmtN(p.text.length) + " chars"), h("pre", {}, p.text))) : h("pre", {}, req.system || "(none)"))),
       h("details", { class: "blk" }, h("summary", {}, `Tools (${req.tools.length})`, h("span", { class: "mono muted" }, req.tools.map((x) => x.label).join(" · "))),
         h("div", { class: "body" }, req.tools.length ? req.tools.map(renderTool) : "no tools in this request")),
-      h("div", { class: "msgs" }, h("h2", {}, `Messages (${req.messages.length})`), renderMsgs(t)));
+      h("div", { class: "msgs" }, h("h2", {}, `Messages (${req.messages.length})`), renderMsgs(pt)));
   }
   setKids($("#main"), head, body);
   if (scroll) {
@@ -470,19 +505,26 @@ function field(c, k, sc, req, save) {
 }
 let composerCtx = null;
 function renderComposer(t) {
+  if (t.state === "waiting" && S.info && S.info.upstream && !draftFor(t.id).manual) return renderUpstream(t);
+  renderManual(t);
+}
+function renderManual(t) {
   const host = $("#composer");
   const waiting = t.state === "waiting";
   if (!waiting) {
     const r = t.reply, wt = S.turns.filter((x) => x.state === "waiting");
-    setKids(host, h("div", { class: "ch2" }, h("h2", {}, t.state === "abandoned" ? "Abandoned" : "Reply you gave")),
+    setKids(host, h("div", { class: "ch2" }, h("h2", {}, t.state === "abandoned" ? "Abandoned" : "Reply you gave"),
+        t.source && h("span", { class: "tag" + (t.source === "model-edited" ? " edit" : "") }, SRC_LONG[t.source])),
       t.state === "abandoned" && h("div", { class: "muted" }, "The harness hung up before an answer arrived."),
       r && h("div", { class: "given" },
         r.error ? h("div", {}, `HTTP ${r.error.status}: ${r.error.message}`) : [
-          r.reasoning && h("pre", { class: "muted" }, "reasoning: " + r.reasoning),
+          r.reasoning && h("pre", { class: "r" }, "reasoning: " + r.reasoning),
           r.text ? h("pre", {}, r.text) : h("span", { class: "muted" }, "(no text)"),
           ...r.tool_calls.map((c) => h("div", { class: "call" }, h("div", { class: "ch" }, h("b", {}, c.name)),
             h("div", { class: "args" }, h("pre", {}, typeof c.arguments === "string" ? c.arguments : pretty(c.arguments))))),
           h("div", { class: "muted", style: "margin-top:6px" }, "finish_reason: " + (r.finish_reason || "auto"))]),
+      t.model_reply && (t.source === "model-edited" || t.source === "human") && h("details", { class: "blk" },
+        h("summary", {}, "The model's reply as received"), h("div", { class: "body" }, replyView(t.model_reply))),
       wt.length ? h("button", { onclick: () => { S.follow = true; select(wt[wt.length - 1].id, true); } }, `Go to turn #${wt[wt.length - 1].id}, waiting for you`)
         : t.id === S.turns[S.turns.length - 1].id && h("div", { class: "waiting-line" }, h("span", { class: "dot waiting" }), "Waiting for the harness to call again"));
     return;
@@ -547,7 +589,8 @@ function renderComposer(t) {
   refreshBtn();
   const ta = h("textarea", { value: d.text, id: "txt", placeholder: "What the model says", oninput: (e) => { d.text = e.target.value; save(); refreshBtn(); } });
   setKids(host, 
-    h("div", { class: "ch2" }, h("span", { class: "dot waiting" }), h("h2", {}, `Reply as the model, turn #${t.id}`)),
+    h("div", { class: "ch2" }, h("span", { class: "dot waiting" }), h("h2", {}, `Reply as the model, turn #${t.id}`),
+      S.info.upstream && h("button", { onclick: () => { d.manual = false; rerender(); } }, "Back")),
     responses && d.reasoning != null && h("div", { class: "field" }, h("label", { for: "rsn" }, "Reasoning summary (a reasoning item before the reply)"),
       h("textarea", { id: "rsn", value: d.reasoning, oninput: (e) => { d.reasoning = e.target.value; save(); } })),
     h("div", { class: "field" }, h("label", { for: "txt" }, "Text"), ta),
@@ -571,6 +614,101 @@ function renderComposer(t) {
       sendBtn, err));
   composerCtx = { send: () => send(sendBtn) };
   ta.focus();
+}
+
+// ---- pass-through composer (only when the server has an upstream)
+function replyView(r) {
+  return h("div", {}, r.reasoning && h("pre", { class: "r" }, r.reasoning), r.text ? h("pre", {}, r.text) : h("span", { class: "muted" }, "(no text)"),
+    (r.tool_calls || []).map((c) => h("div", { class: "call" }, h("div", { class: "ch" }, h("b", {}, (c.namespace ? c.namespace + "." : "") + c.name), c.kind === "custom" && h("span", { class: "kind" }, "freeform")),
+      h("div", { class: "args" }, h("pre", {}, typeof c.arguments === "string" ? c.arguments : pretty(c.arguments))))),
+    r.finish_reason && h("div", { class: "muted" }, "finish_reason: " + r.finish_reason));
+}
+async function act(id, op, body, btn, err) {
+  if (btn) btn.disabled = true;
+  try { await api(`/api/turn/${id}/${op}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) }); }
+  catch (e) { err.textContent = op + " failed: " + e.message; if (btn) btn.disabled = false; }
+}
+function renderLive(t) {
+  const el = $("#live");
+  if (!el) return;
+  const p = t.partial;
+  if (!p || (!p.text && !p.reasoning && !(p.tool_calls || []).length)) { setKids(el, h("span", { class: "muted" }, p ? "stream open, nothing yet" : "waiting for the first bytes")); return; }
+  setKids(el, p.reasoning && h("pre", { class: "r" }, p.reasoning), p.text && h("pre", {}, p.text),
+    (p.tool_calls || []).map((c) => h("div", { class: "call" }, h("div", { class: "ch" }, h("b", {}, c.name || "…")), h("div", { class: "args" }, h("pre", {}, c.arguments || "")))));
+  el.scrollTop = el.scrollHeight;
+}
+function editBox(t, d, err, label) {
+  const u = t.upstream, cur = () => d.body != null ? d.body : pretty((u.sent || u).body);
+  const parse = (txt) => { const [ok, v] = tryJSON(txt); return ok && v && typeof v === "object" && Array.isArray(v.messages) ? v : null; };
+  const btn = h("button", { class: "primary", onclick: (e) => { const v = parse(cur()); if (!v) { err.textContent = "not a chat-completions body with a messages list"; return; } act(t.id, "send", { body: v }, e.target, err); } }, label);
+  const ta = h("textarea", { class: "mono", style: "min-height:14em;max-height:50vh", spellcheck: "false", value: cur(), oninput: (e) => {
+    d.body = e.target.value; saveDrafts(); const ok = !!parse(d.body); e.target.classList.toggle("bad", !ok); btn.disabled = !ok; } });
+  return h("div", { class: "field" }, h("label", {}, "What will be sent upstream (JSON). Edit system text, messages, tools or sampling params."), ta,
+    h("div", { class: "btns" }, btn, h("button", { onclick: () => { d.body = null; saveDrafts(); renderComposer(t); } }, "Reset")));
+}
+function replyForm(t, d, err) {
+  const m = t.model_reply;
+  if (!d.reply) { d.reply = { text: m.text || "", calls: (m.tool_calls || []).map((c) => ({ ...c, arguments: typeof c.arguments === "string" ? c.arguments : pretty(c.arguments) })) }; d.orig = JSON.stringify(d.reply); saveDrafts(); }
+  const dirty = () => JSON.stringify(d.reply) !== d.orig;
+  const rel = h("button", { class: "primary", onclick: (e) => {
+    if (!dirty()) return act(t.id, "release", {}, e.target, err);
+    act(t.id, "release", { reply: { text: d.reply.text, reasoning: m.reasoning || "", finish_reason: m.finish_reason, delay_ms: 0,
+      tool_calls: d.reply.calls.map((c) => ({ name: c.name, arguments: c.arguments, ...(c.id ? { id: c.id } : {}), ...(c.kind ? { kind: c.kind } : {}), ...(c.namespace ? { namespace: c.namespace } : {}) })) } }, e.target, err);
+  } }, "Release unchanged");
+  const upd = () => { rel.textContent = dirty() ? "Release edited" : "Release unchanged"; saveDrafts(); };
+  upd();
+  return [
+    m.reasoning && h("details", { class: "blk" }, h("summary", {}, "Reasoning", h("span", { class: "muted" }, fmtN(m.reasoning.length) + " chars")), h("div", { class: "body" }, h("pre", { class: "r" }, m.reasoning))),
+    h("div", { class: "field" }, h("label", { for: "rtxt" }, "Text"), h("textarea", { id: "rtxt", value: d.reply.text, oninput: (e) => { d.reply.text = e.target.value; upd(); } })),
+    d.reply.calls.map((c, i) => h("div", { class: "cc" },
+      h("div", { class: "cch" }, h("input", { type: "text", value: c.name, "aria-label": "tool name", style: "flex:1;font-family:var(--mono)", oninput: (e) => { c.name = e.target.value; upd(); } }),
+        c.kind === "custom" && h("span", { class: "kind" }, "freeform"), c.namespace && h("span", { class: "kind" }, c.namespace),
+        h("button", { "aria-label": "remove tool call", onclick: () => { d.reply.calls.splice(i, 1); upd(); renderComposer(t); } }, "Remove")),
+      h("div", { class: "cb" }, h("textarea", { value: c.arguments, spellcheck: "false", "aria-label": "arguments", oninput: (e) => {
+        c.arguments = e.target.value; upd(); e.target.classList.toggle("bad", c.kind !== "custom" && !tryJSON(c.arguments)[0]); } })))),
+    m.finish_reason && h("div", { class: "muted" }, "finish_reason: " + m.finish_reason),
+    h("div", { class: "btns" }, rel,
+      h("button", { onclick: () => { d.manual = true; saveDrafts(); renderComposer(t); } }, "Discard, answer myself"),
+      h("button", { onclick: (e) => act(t.id, "resend", {}, e.target, err) }, "Resend request"))];
+}
+function renderUpstream(t) {
+  const host = $("#composer"), d = draftFor(t.id), u = t.upstream;
+  const err = h("div", { class: "warn" });
+  const head = (label) => h("div", { class: "ch2" }, h("span", { class: "dot waiting" }), h("h2", {}, label));
+  const target = h("div", { class: "muted" }, `${u.url} · model ${u.model}`);
+  const mine = h("button", { onclick: () => { d.manual = true; saveDrafts(); renderComposer(t); } }, "Answer myself");
+  const editBtn = h("button", { "aria-pressed": d.editing, onclick: () => { d.editing = !d.editing; saveDrafts(); renderComposer(t); } }, d.editing ? "Hide edit" : "Edit request");
+  if (t.phase === "request_hold") {
+    setKids(host, head(`Request #${t.id} held`), target,
+      h("div", { class: "btns" }, h("button", { class: "primary", onclick: (e) => act(t.id, "send", {}, e.target, err) }, "Send to model"), editBtn, mine),
+      d.editing && editBox(t, d, err, "Send edited"), err);
+  } else if (t.phase === "streaming") {
+    setKids(host, head(`Model replying, turn #${t.id}`), target, h("div", { class: "live", id: "live" }),
+      h("div", { class: "btns" }, h("button", { onclick: (e) => act(t.id, "stop", {}, e.target, err) }, "Stop and hold what has arrived")), err);
+    renderLive(t);
+  } else if (t.phase === "reply_hold") {
+    setKids(host, head(`Reply held, turn #${t.id}`), target, ...replyForm(t, d, err), err);
+  } else if (t.phase === "upstream_error") {
+    const p = t.partial || {};
+    setKids(host, head(`Upstream error, turn #${t.id}`), target, h("div", { class: "warn" }, p.error || "upstream failed"),
+      (p.text || p.reasoning) && h("div", { class: "live" }, p.reasoning && h("pre", { class: "r" }, p.reasoning), h("pre", {}, p.text), h("div", { class: "muted" }, "received before the error")),
+      h("div", { class: "btns" }, h("button", { class: "primary", onclick: (e) => act(t.id, "send", {}, e.target, err) }, "Retry"), editBtn, mine,
+        h("button", { onclick: (e) => act(t.id, "release", {}, e.target, err) }, "Pass the error to the harness")),
+      d.editing && editBox(t, d, err, "Send edited"), err);
+  } else {
+    setKids(host, head(`Turn #${t.id}`), h("div", { class: "muted" }, PHASE_LABEL[t.phase] || t.phase));
+  }
+}
+// ---- break mode (only with an upstream)
+function renderModeBar() {
+  const bar = $("#modebar"), i = S.info;
+  if (!i || !i.upstream) { bar.hidden = true; return; }
+  bar.hidden = false;
+  const LABEL = { all: "break: all", reply: "break: replies", tool: "break: tool calls", free: "no breaks" };
+  const post = () => api("/api/mode", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode: i.mode, pattern: i.pattern }) }).catch(() => {});
+  setKids(bar, h("select", { "aria-label": "break mode", onchange: (e) => { i.mode = e.target.value; renderModeBar(); post(); } },
+      Object.keys(i.modes).map((m) => h("option", { value: m, selected: i.mode === m }, LABEL[m] || m))),
+    i.mode === "tool" && h("input", { type: "text", value: i.pattern, placeholder: "tool name, e.g. bash*", "aria-label": "tool name pattern", spellcheck: "false", onchange: (e) => { i.pattern = e.target.value; post(); } }));
 }
 document.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing && composerCtx && $("#composer").contains(document.activeElement)) {
@@ -612,7 +750,7 @@ document.addEventListener("click", async (e) => {
   for (;;) {
     try { S.info = await api("/api/info"); break; } catch { await new Promise((r) => setTimeout(r, 1500)); }
   }
-  S.boot = S.info.boot; loadDrafts();
+  S.boot = S.info.boot; loadDrafts(); renderModeBar();
   $("#cmd1").textContent = "uv run tix seat pi-config" + (S.info.port !== 8791 ? ` --port ${S.info.port}` : "");
   $("#cmd2").textContent = S.info.pi_command || "PI_CODING_AGENT_DIR=<dir from step 1> pi --provider seat --model seat";
   poll();
