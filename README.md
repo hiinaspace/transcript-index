@@ -66,14 +66,24 @@ accepts that literal address (any IP literal for a wildcard bind) plus each `--a
 still refused (DNS-rebinding guard). A non-loopback bind exposes session ids, cwd basenames and tool labels to that
 network, unauthenticated, and lets anyone there post events. Use it on a trusted LAN only.
 
-### Isometric sketches: rooms, boxes and a simulated mode
+### Isometric scene: rooms, machines and a simulated mode
 
-Two sketches of the same data live beside the flat page (which is unchanged): `/iso` links them.
-A, "rooms are places": project rooms with desks and mascots, plus a machine room; an agent's use of a
-box is a cable from its desk to the box. B, "machines are places": each box is a station; the mascot
-sits at its home box and work sent elsewhere shows as a ghost with a crate. Solid cable = running,
-dashed amber with an hourglass = waiting past the long-tool threshold, grey = queued behind another
-job on the same GPU, red dotted = box not answering.
+`/iso` is one scene page beside the flat page (which is unchanged), with a two-state switch.
+"rooms" (default) shows project rooms with desks and mascots, plus a machine room; an agent's use of a
+box is a cable arcing overhead from its desk to the box. "machines" shows each box as a station; the
+mascot sits at its home box and work sent elsewhere shows as a ghost with a crate. The switch, or the
+`1`/`2` keys, changes layout in place (same event stream, cross-fade, each layout keeps its own view);
+the choice is kept in the URL hash and localStorage. `/iso/a` and `/iso/b` still open rooms and
+machines directly. Solid cable = running, dashed amber with an hourglass = waiting past the long-tool
+threshold, grey = queued behind another job on the same GPU, red dotted = box not answering.
+
+Zoom and pan: wheel zooms about the cursor (ctrl+wheel too), drag on empty floor pans, double-click or
+click a room title or box label zooms to fit it, `+`/`-` zoom, `0` or the fit button shows everything.
+Zoomed in shows more detail (full titles, project lists, numbers); far out hides the smallest labels.
+
+With `--vault`, sessions whose project label equals the vault directory's name, or whose cwd is
+inside it, go to a built-in "control room" (mission-control look, next to the machine room), unless a
+room file lists that project explicitly.
 
 ```sh
 # simulated, about 3 minutes at 1x, deterministic (seeded); then open http://127.0.0.1:8791/iso
@@ -86,9 +96,9 @@ uv run tix live daemon --site site.json --vault ~/org --prometheus http://prom.e
 uv run tix live tail --site site.json     # or install the hooks as before
 ```
 
-Without `--site` the sketches still work: each unknown `host` gets a generic box. Without
+Without `--site` the scene still works: each unknown `host` gets a generic box. Without
 `--prometheus` boxes show no load. `--prometheus` needs `--site`. `--vault` (as for `tix serve`) maps
-a session's project label to a room via `tix/rooms.py`; unmapped projects go to "lobby".
+a session's project label to a room via `tix/rooms.py`; unmapped projects go to "lobby" (vault sessions to the control room).
 
 Site file (never commit a real one; `examples/site.example.json` is invented):
 

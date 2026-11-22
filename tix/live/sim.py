@@ -38,6 +38,7 @@ ROOMS = [
     {"slug": "artificial-life", "title": "artificial life", "order": 1, "projects": ["alife-evolve", "swarm-sim"]},
     {"slug": "graphics", "title": "graphics", "order": 2, "projects": ["ray-march", "mesh-tools"]},
     {"slug": "homelab", "title": "homelab", "order": 3, "projects": ["cluster-ops", "backup-tool"]},
+    {"slug": "control", "title": "control room", "order": 99, "projects": ["ops-vault"], "control": True},
 ]
 
 
@@ -133,6 +134,7 @@ def build(site: sitefile.Site, seed: int = 7, suffix: str = "", end_sessions: bo
     ray, mesh = ag("ray", "ray-march", h2), ag("mesh", "mesh-tools", h1)
     cops, backup = ag("cops", "cluster-ops", h2), ag("backup", "backup-tool", h1)
     scratch = ag("scratch", "scratch", h2)
+    ops = ag("ops", "ops-vault", h1)
 
     # evolve: a cluster sweep, with a subagent that pokes the legacy box on the side
     tl.start(evolve, 0)
@@ -190,8 +192,23 @@ def build(site: sitefile.Site, seed: int = 7, suffix: str = "", end_sessions: bo
     tl.ev(117.5, "PreToolUse", scratch["sid"], h2, scratch["cwd"], tool="Bash", tuid="tu-dead" + suffix,
           cmd="ssh", box=legacy)
 
+    # ops: the control room's agent hands work to two subagents, one of which sends a job to the cluster
+    tl.start(ops, 4)
+    tl.chatter(ops, 5, 24, 15_000, 30_000)
+    tl.tool(25, 135, ops, name="Task", ctx=34_000)
+    ox = {"sid": ops["sid"], "host": h1, "cwd": ops["cwd"]}
+    tl.ev(26, "SubagentStart", ops["sid"], h1, ops["cwd"], aid="agent-plan-01", atype="planner")
+    tl.chatter(ox, 27, 70, 4_000, 20_000, aid="agent-plan-01")
+    tl.ev(72, "SubagentStop", ops["sid"], h1, ops["cwd"], aid="agent-plan-01", ctx=22_000, model=MODEL)
+    tl.ev(60, "SubagentStart", ops["sid"], h1, ops["cwd"], aid="agent-run-01", atype="runner")
+    tl.chatter(ox, 61, 80, 4_000, 16_000, aid="agent-run-01")
+    tl.tool(82, 128, ox, cmd="cc-job", box=cluster, ctx=18_000, aid="agent-run-01")
+    tl.ev(131, "SubagentStop", ops["sid"], h1, ops["cwd"], aid="agent-run-01", ctx=20_000, model=MODEL)
+    tl.chatter(ops, 137, 170, 34_000, 52_000)
+    tl.stop(ops, 172, 52_000)
+
     if end_sessions:
-        for a in (evolve, swarm, ray, mesh, cops, backup, scratch):
+        for a in (evolve, swarm, ray, mesh, cops, backup, scratch, ops):
             tl.ev(END, "SessionEnd", a["sid"], a["host"], a["cwd"])
 
     # metrics: a sample every SAMPLE seconds, each box a base plus the effect of whatever is running

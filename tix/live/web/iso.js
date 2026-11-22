@@ -92,10 +92,12 @@ const ROOMCOL=[
   {body:"#ffd36b",belly:"#ffe7a8",ac:"#f2b705"},{body:"#ff9fc0",belly:"#ffc7da",ac:"#ff5c8a"},
   {body:"#8fe3ee",belly:"#c0f2f8",ac:"#2cc5d8"},{body:"#c6e07a",belly:"#e0efae",ac:"#9ccc3a"},
 ];
+const CONTROLCOL={body:"#ffe08a",belly:"#fff0c2",ac:"#ffc83d"};
 const LOBBYCOL={body:"#b9c0cc",belly:"#d9dde4",ac:"#8a93a9"};
 function roomColor(slug){
   if(slug==="lobby")return LOBBYCOL;
-  const i=M.rooms.filter(r=>r.slug!=="lobby").findIndex(r=>r.slug===slug);
+  if(slug==="control")return CONTROLCOL;
+  const i=M.rooms.filter(r=>r.slug!=="lobby"&&r.slug!=="control").findIndex(r=>r.slug===slug);
   return i<0?LOBBYCOL:ROOMCOL[i%ROOMCOL.length];
 }
 function roomTitle(slug){const r=M.rooms.find(r=>r.slug===slug);return r?r.title:slug}
@@ -151,6 +153,10 @@ function poseOf(l,raw,ms){ // keeps a tool pose briefly so quick tool/thinking f
   if(h.pose==="tool"&&raw==="inference"){if(!h.leave)h.leave=ms;if(ms<h.since+HOLD||ms<h.leave+GRACE)return "tool"}
   h.pose=raw;h.since=ms;h.leave=0;return raw;
 }
+let ACTIVE="";const setActive=p=>{ACTIVE=p};
+function pruneMascots(prefix,live){for(const k of [...MASCOTS.keys()])if(k.startsWith(prefix)&&!live.has(k))MASCOTS.delete(k)}
+let MQ=1;
+function mascotQuality(q){MQ=q;for(const m of MASCOTS.values())if(m.q!==q){m.q=q;mkMascot(m.cv,1.5*q)}}
 const MASCOTS=new Map(); // key -> {fo, cv, state, lvl, tint, scale}
 function mascotFor(key,tint,scale){
   let m=MASCOTS.get(key);
@@ -158,8 +164,8 @@ function mascotFor(key,tint,scale){
     const fo=document.createElementNS(SVGNS,"foreignObject");fo.setAttribute("width",W);fo.setAttribute("height",Hh);
     fo.style.overflow="visible";
     const cv=document.createElementNS("http://www.w3.org/1999/xhtml","canvas");cv.style.cssText="width:100%;height:100%;display:block";
-    fo.appendChild(cv);mkMascot(cv,1.5);
-    m={fo,cv,state:"idle",lvl:0,f:0,tint,scale:scale||1,sweep:null,reset:undefined};MASCOTS.set(key,m);
+    fo.appendChild(cv);mkMascot(cv,1.5*MQ);
+    m={q:MQ,key,fo,cv,state:"idle",lvl:0,f:0,tint,scale:scale||1,sweep:null,reset:undefined};MASCOTS.set(key,m);
   }
   m.tint=tint;m.scale=scale||1;return m;
 }
@@ -180,7 +186,7 @@ function drawMascots(ts){
   if(document.hidden||ts-lastDraw<(REDUCED?500:40))return;
   lastDraw=ts;
   for(const m of MASCOTS.values()){
-    if(!m.fo.isConnected)continue;
+    if(!m.fo.isConnected||!m.key.startsWith(ACTIVE))continue;
     let sweep=null;
     if(m.sweep){const p=(ts-m.sweep.t0)/1500;if(p>=1||REDUCED)m.sweep=null;else sweep={from:m.sweep.from,p}}
     TINT=m.tint;
@@ -247,10 +253,9 @@ function hose(parent,d,color){
     fl.setAttribute("class",f===0?"":"flow");
   }};
 }
-var PLATE_K=1;
-function plate(parent,cx,y,lines,minw){ // text plate; lines=[{t,fill,size,bold,mono}]
+function plate(parent,cx,y,lines,minw,K){ // text plate; lines=[{t,fill,size,bold,mono}]
   const g=S("g",null,parent);
-  if(typeof PLATE_K==="number"&&PLATE_K!==1)g.setAttribute("transform",`translate(${f1(cx)},${f1(y)}) scale(${PLATE_K}) translate(${f1(-cx)},${f1(-y)})`);
+  if(K&&K!==1)g.setAttribute("transform",`translate(${f1(cx)},${f1(y)}) scale(${K}) translate(${f1(-cx)},${f1(-y)})`);
   const cw=s=>s*0.58;
   let w=Math.max(minw||0,...lines.map(l=>l.t.length*cw(l.size||11)))+16;
   const h=lines.reduce((a,l)=>a+(l.size||11)+3.5,0)+6;

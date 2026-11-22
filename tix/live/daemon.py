@@ -25,9 +25,10 @@ from .state import Config, Machine, finite, reduce
 PAGE = Path(__file__).with_name("page.html")
 WEB = Path(__file__).with_name("web")
 # page shells served at a route, and the static files under /web/
-ROUTES = {"/iso": "iso_index.html", "/iso/a": "sketch_a.html", "/iso/b": "sketch_b.html"}
-STATIC = {"mascot.js": "text/javascript", "iso.js": "text/javascript", "sketch_a.js": "text/javascript",
-          "sketch_b.js": "text/javascript", "iso.css": "text/css"}
+ROUTES = {"/iso": "scene.html", "/iso/a": "scene.html", "/iso/b": "scene.html"}
+STATIC = {"mascot.js": "text/javascript", "iso.js": "text/javascript", "view.js": "text/javascript",
+          "layout_a.js": "text/javascript", "layout_b.js": "text/javascript", "scene.js": "text/javascript",
+          "iso.css": "text/css"}
 MAX_CONFIG = 64 * 1024
 METRIC_KEYS = ("up", "cpu", "mem", "gpu", "vram", "rx", "pods", "nodata")
 METRICS_STALE = 45.0
@@ -135,14 +136,15 @@ class Hub:
 
     def _decorate(self, view: dict | None, rooms: list[dict]) -> dict | None:
         if view:
-            view["room"] = scene.room_of(view.get("label", ""), rooms)
+            s = self.m.sessions.get(view.get("sid", ""))
+            view["room"] = scene.room_for(view.get("label", ""), s.cwd if s else "", rooms, self.vault)
             view["home"] = (self.site.host_box(view.get("host", "")) if self.site else None) or ""
         return view
 
     def scene_config(self) -> dict:
         return {
             "site": self.site.public() if self.site else [],
-            "rooms": scene.public_rooms(self.rooms()),
+            "rooms": scene.public_rooms(self.rooms(), control=self.vault is not None),
         }
 
     def metrics_view(self) -> dict:
@@ -178,7 +180,8 @@ class Hub:
                 if isinstance(r, dict) and isinstance(r.get("slug"), str) and isinstance(r.get("projects"), list):
                     rs.append({"slug": r["slug"][:40], "title": str(r.get("title", r["slug"]))[:40],
                                "order": float(r.get("order", 0)) if finite(r.get("order", 0)) else 0.0,
-                               "projects": [str(p)[:60] for p in r["projects"][:64]]})
+                               "projects": [str(p)[:60] for p in r["projects"][:64]],
+                               **({"control": True} if r.get("control") is True else {})})
             self.rooms_override = rs
         cfg = body.get("cfg")
         if isinstance(cfg, dict):

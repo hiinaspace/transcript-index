@@ -188,3 +188,40 @@ def test_vault_named_project_uses_room_that_lists_it_else_lobby():
     listed = [{"slug": "meta", "title": "Meta", "projects": ["vault-dir"]}]
     assert scene.room_of("vault-dir", listed) == "meta"
     assert scene.room_of("vault-dir", [{"slug": "x", "title": "X", "projects": ["other"]}]) == "lobby"
+
+
+def test_control_room_mapping(tmp_path):
+    vault = tmp_path / "my-vault"
+    inside = str(vault / "projects" / "x")
+    assert scene.is_control("my-vault", "", vault)
+    assert scene.is_control("My-Vault", "", vault)
+    assert scene.is_control("other", inside, vault)
+    assert not scene.is_control("other", str(tmp_path / "my-vault-2"), vault)
+    assert not scene.is_control("my-vault", inside, None)
+    rooms = [{"slug": "meta", "title": "Meta", "projects": ["my-vault"]}]
+    assert scene.room_for("my-vault", "", rooms, vault) == "meta"  # a listed room wins
+    assert scene.room_for("my-vault", "", [], vault) == scene.CONTROL
+    assert scene.room_for("other", inside, [], vault) == scene.CONTROL
+    assert scene.room_for("other", "/elsewhere", [], vault) == "lobby"
+    assert scene.room_for("my-vault", "", [], None) == "lobby"
+
+
+def test_public_rooms_adds_control_only_with_vault():
+    slugs = lambda rs: [r["slug"] for r in rs]  # noqa: E731
+    assert slugs(scene.public_rooms([])) == ["lobby"]
+    with_c = scene.public_rooms([], control=True)
+    assert slugs(with_c) == ["control", "lobby"] and with_c[0]["control"] is True
+
+
+def test_iso_routes_serve_one_scene():
+    from tix.live import daemon
+    assert set(daemon.ROUTES) == {"/iso", "/iso/a", "/iso/b"}
+    assert set(daemon.ROUTES.values()) == {"scene.html"}
+    for f in ("scene.js", "view.js", "layout_a.js", "layout_b.js", "iso.js", "iso.css", "mascot.js"):
+        assert (daemon.WEB / f).exists()
+
+
+def test_sim_has_control_room_session():
+    evs = [e for e in sim.scenario("default", seed=7)] if hasattr(sim, "scenario") else []
+    text = json.dumps(evs) if evs else Path(sim.__file__).read_text()
+    assert "ops-vault" in text

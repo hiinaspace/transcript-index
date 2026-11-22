@@ -50,3 +50,20 @@ svg text{font-family:system-ui,sans-serif}
  .zz text{opacity:.8}
  .tankfill,.glowc{transition:none}
 }
+
+/* scene: layout switch, zoom, level of detail */
+.seg{display:inline-flex;border:1px solid var(--grid);border-radius:7px;overflow:hidden}
+.seg button,.zoomc button{background:transparent;color:var(--ink2);border:0;font:inherit;font-size:12px;padding:3px 11px;cursor:pointer}
+.seg button+button{border-left:1px solid var(--grid)}
+.seg button[aria-pressed=true]{background:#2a2e38;color:var(--ink)}
+.seg button:hover,.zoomc button:hover{color:var(--ink)}
+.zoomc{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--grid);border-radius:7px;padding-right:8px}
+.zoomc .mono{color:var(--mute);font-size:11px;min-width:3.4em;text-align:right}
+header .tag{max-width:46vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#stage svg{cursor:grab;touch-action:none}
+#stage.drag svg{cursor:grabbing}
+.layer{transition:opacity .32s ease}
+svg.zin .lo{display:none}
+svg:not(.zin) .hi{display:none}
+svg.zout .sm{display:none}
+@media (prefers-reduced-motion:reduce){.layer{transition:none}}
