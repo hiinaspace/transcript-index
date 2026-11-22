@@ -75,18 +75,23 @@ def _tools(raw_tools) -> list[dict]:
     return out
 
 
-def _conv(body: dict, headers) -> tuple[str, str]:
+def _conv(body: dict, headers) -> tuple[str, str, str]:
+    """(thread key, label, lane). The key is Codex's thread id, which it keeps for a whole
+    conversation across user turns; the lane (agent name and thread source, e.g. a title
+    side request) keeps unrelated threads from being merged by the prefix fallback in the store."""
     meta = body.get("client_metadata") if isinstance(body.get("client_metadata"), dict) else {}
     lower = {k.lower(): v for k, v in dict(headers).items()}
-    key = meta.get("thread_id") or lower.get("thread-id") or body.get("prompt_cache_key") or ""
-    label = ""
+    key = meta.get("thread_id") or lower.get("thread-id") or body.get("prompt_cache_key") \
+        or meta.get("session_id") or lower.get("session-id") or ""
+    label = lane = ""
     try:
         tm = json.loads(meta.get("x-codex-turn-metadata") or lower.get("x-codex-turn-metadata") or "{}")
         bits = [tm.get("agent_name"), tm.get("request_kind"), tm.get("thread_source")]
         label = " ".join(str(b) for b in bits if b)
+        lane = f"{tm.get('agent_name', '')}|{tm.get('thread_source', '')}"
     except (ValueError, AttributeError):
         pass
-    return str(key), label
+    return str(key), label, lane
 
 
 def parse_request(body_text: str, headers) -> dict:
@@ -142,7 +147,7 @@ def parse_request(body_text: str, headers) -> dict:
         else:
             messages.append({"role": "item", "kind": ty, "text": json.dumps(it, indent=2)})
     params = {k: v for k, v in body.items() if k not in ("input", "tools", "instructions", "model")}
-    conv, label = _conv(body, headers)
+    conv, label, lane = _conv(body, headers)
     return {
         "wire": "openai-responses",
         "model": body.get("model", ""),
@@ -155,6 +160,7 @@ def parse_request(body_text: str, headers) -> dict:
         "raw": body_text,
         "conv": conv,
         "conv_label": label,
+        "lane": lane,
     }
 
 

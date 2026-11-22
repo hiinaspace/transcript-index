@@ -91,6 +91,15 @@ and the composer can emit text, reasoning-summary items, function calls (schema 
 calls (a patch in a text area), and several calls at once. When requests come from more than one
 thread, the turn list gets a thread filter and "what is new" is computed within a thread.
 
+Threads: Codex keeps one thread id (`thread-id` header, `client_metadata.thread_id`, `prompt_cache_key`)
+for a whole conversation, across user turns, resumes (`codex exec resume`) and compaction; what changes
+per user turn is the turn id, root turn id, turn-metadata header and `history_initialization`. Title
+generation is its own thread (own id, `thread_source: thread_title`), `/new` starts a new one. The seat
+keys on the thread id, and as a fallback a request with an id it has not seen joins an existing thread
+when it has the same agent and thread source, the same system text and extends that thread's latest
+request (its messages are a prefix of this one's). Subagents (different agent name) and side requests
+stay separate. Caveat: a forked conversation that continues the parent's exact history merges.
+
 The loop test against real Codex runs when `TIX_SEAT_CODEX=/path/to/codex` is set.
 
 ## Sources

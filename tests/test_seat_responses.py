@@ -240,3 +240,83 @@ def test_codex_exec_full_loop(tmp_path, live):
     m3 = t[2]["request"]["messages"]
     assert m3[-1]["kind"] == "custom_tool_call_output" and m3[-2]["tool_calls"][0]["kind"] == "custom"
     assert t[2]["new_from"] == len(m2) and len({x["request"]["conv"] for x in t}) == 1
+
+
+# ---------------------------------------------------------------- thread coalescing (synthetic requests)
+
+
+def _msg(role, text):
+    t = "output_text" if role == "assistant" else "input_text"
+    return {"type": "message", "role": role, "content": [{"type": t, "text": text}]}
+
+
+def _req(items, thread="T1", agent="/root", source="user", system="rules", key=None, extra_headers=None):
+    meta = json.dumps({"agent_name": agent, "request_kind": "turn", "thread_source": source, "thread_id": thread})
+    body = {"model": "m", "stream": True, "prompt_cache_key": thread if key is None else key,
+            "client_metadata": {"thread_id": thread} if key is None else {},
+            "input": [{"type": "message", "role": "developer", "content": [{"type": "input_text", "text": system}]}, *items],
+            "tools": []}
+    return wr.parse_request(json.dumps(body), {"x-codex-turn-metadata": meta, **(extra_headers or {})})
+
+
+def test_thread_stable_across_user_turns_and_diff_spans_them():
+    st = store.Store()
+    h1 = [_msg("user", "one")]
+    h2 = [*h1, _msg("assistant", "a1"), _msg("user", "two")]
+    h3 = [*h2, _msg("assistant", "a2"), _msg("user", "three")]
+    ids = [st.add_turn(_req(h, thread="T1")) for h in (h1, h2, h3)]
+    assert {s["conv"] for s in st.summaries()} == {"T1"}
+    assert st.get(ids[2])["new_from"] == len(h2) and st.get(ids[2])["prev_id"] == ids[1]
+
+
+def test_changing_thread_ids_still_one_thread_when_each_request_extends_the_last():
+    st = store.Store()
+    h1 = [_msg("user", "one")]
+    h2 = [*h1, _msg("assistant", "a1"), _msg("user", "two")]
+    h3 = [*h2, _msg("assistant", "a2"), _msg("user", "three")]
+    ids = [st.add_turn(_req(h, thread=f"turn-{i}")) for i, h in enumerate((h1, h2, h3))]
+    assert {s["conv"] for s in st.summaries()} == {"turn-0"}
+    assert st.get(ids[1])["new_from"] == len(h1) and st.get(ids[2])["new_from"] == len(h2)
+    assert not st.get(ids[2])["prefix_changed"]
+    # the new id stays mapped to the thread for later requests that no longer extend (compaction)
+    t4 = st.add_turn(_req([_msg("user", "summary")], thread="turn-2"))
+    assert st.get(t4)["thread"] == "turn-0" and st.get(t4)["prefix_changed"]
+
+
+def test_side_requests_and_subagents_and_other_conversations_stay_separate():
+    st = store.Store()
+    h1 = [_msg("user", "one")]
+    st.add_turn(_req(h1, thread="T1"))
+    # title generation: own thread, own lane and system text, even if it quotes the user message
+    st.add_turn(_req(h1 + [_msg("user", "make a title")], thread="TT", source="thread_title", system="title rules"))
+    # subagent that forked the parent's history: same system and prefix, different agent
+    st.add_turn(_req(h1 + [_msg("user", "go research")], thread="SUB", agent="/root/worker"))
+    # an unrelated conversation that happens to start with the same words
+    st.add_turn(_req(h1, thread="T2"))
+    # same-lane side request with the same system text but a different history
+    st.add_turn(_req([_msg("user", "other")], thread="T3"))
+    assert [s["conv"] for s in st.summaries()] == ["T1", "TT", "SUB", "T2", "T3"]
+    assert all(s["prev_id"] is None for s in map(st.get, range(1, 6)))
+
+
+def test_keyless_responses_requests_are_threaded_by_prefix_and_retry():
+    st = store.Store()
+    h1 = [_msg("user", "one")]
+    h2 = [*h1, _msg("assistant", "a"), _msg("user", "two")]
+    a = st.add_turn(_req(h1, thread="", key=""))
+    b = st.add_turn(_req(h2, thread="", key=""))
+    c = st.add_turn(_req([_msg("user", "different")], thread="", key=""))
+    assert st.get(a)["thread"] == st.get(b)["thread"] != st.get(c)["thread"]
+    # a retry of an abandoned request is the same thread; an identical live request is not merged
+    st.abandon(c)
+    d = st.add_turn(_req([_msg("user", "different")], thread="", key=""))
+    assert st.get(d)["thread"] == st.get(c)["thread"]
+    e = st.add_turn(_req([_msg("user", "different")], thread="", key=""))
+    assert st.get(e)["thread"] != st.get(d)["thread"]
+
+
+def test_key_falls_back_to_session_id_last():
+    r = wr.parse_request(json.dumps({"input": "x", "client_metadata": {"session_id": "S9"}}), {})
+    assert r["conv"] == "S9"
+    r = wr.parse_request(json.dumps({"input": "x", "prompt_cache_key": "P", "client_metadata": {"session_id": "S9"}}), {})
+    assert r["conv"] == "P"

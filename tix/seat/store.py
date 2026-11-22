@@ -55,7 +55,8 @@ def sizes(req: dict) -> dict:
 
 
 def req_conv(t: dict) -> str:
-    return t["request"].get("conv", "")
+    """The thread a turn belongs to (the key of the thread's first request)."""
+    return t["thread"]
 
 
 class Store:
@@ -64,16 +65,49 @@ class Store:
         self._turns: list[dict] = []
         self._version = 0
         self._clock = clock
+        self._alias: dict[str, str] = {}   # raw conversation key -> thread key
+        self._last: dict[str, int] = {}    # thread key -> id of its latest turn
 
     def _bump(self):
         self._version += 1
         self._cv.notify_all()
 
+    def _extends(self, request: dict) -> str | None:
+        """Thread whose latest request this one continues: same lane (agent and thread kind) and
+        system text, and its messages are a proper prefix of ours (an identical request only
+        counts when the earlier one was abandoned, i.e. a retry)."""
+        msgs = request["messages"]
+        for key, tid in sorted(self._last.items(), key=lambda kv: -kv[1]):
+            t = self._turns[tid - 1]
+            pr = t["request"]
+            if (pr.get("wire") != request.get("wire") or pr.get("lane", "") != request.get("lane", "")
+                    or pr.get("system") != request.get("system") or not pr["messages"]):
+                continue
+            n = common_prefix(pr["messages"], msgs)
+            if n == len(pr["messages"]) and (len(msgs) > n or t["state"] == ABANDONED):
+                return key
+        return None
+
+    def _thread_of(self, request: dict) -> str:
+        conv = request.get("conv", "")
+        legacy = not conv and request.get("wire") == "openai-chat"   # pi sends no key: one thread
+        if (conv or legacy) and conv in self._alias:
+            return self._alias[conv]
+        if legacy:
+            thread = ""
+        else:
+            # A key we have not seen (or none). Codex keeps one thread id for a whole conversation;
+            # if a request with a new id continues an existing thread, it belongs to that thread.
+            thread = self._extends(request) or conv or f"anon-{len(self._last) + 1}"
+        if conv or legacy:
+            self._alias[conv] = thread
+        return thread
+
     # -- harness side
     def add_turn(self, request: dict, client: str = "") -> int:
         with self._cv:
-            conv = request.get("conv", "")
-            before = [t for t in self._turns if t["request"].get("conv", "") == conv]
+            thread = self._thread_of(request)
+            before = [self._turns[self._last[thread] - 1]] if thread in self._last else []
             prev = before[-1]["request"]["messages"] if before else []
             msgs = request["messages"]
             n = common_prefix(prev, msgs) if before else 0
@@ -83,6 +117,7 @@ class Store:
                 "created": self._clock(),
                 "answered_at": None,
                 "request": request,
+                "thread": thread,
                 "client": client,
                 # messages[new_from:] are new since the previous request; prefix_changed means
                 # earlier history differs from last time (compaction, edit, a new session).
@@ -93,6 +128,7 @@ class Store:
                 "reply": None,
             }
             self._turns.append(turn)
+            self._last[thread] = turn["id"]
             self._bump()
             return turn["id"]
 
