@@ -111,3 +111,13 @@ One JSON document with every selected thread's exclusive partition, for Gantt re
   call), `wait_background` (wait name), `wait_s` (waiting on S; every length, split it with
   `long_wait_s` yourself if wanted), `wait_other`, `harness` (name = what preceded it), `gap`.
 - `title` is included; the file stays on this machine.
+
+### Perfetto trace (`tix util --trace OUT.json`)
+
+A Chrome Trace Event file (open it at ui.perfetto.dev), meant for one session tree
+(`--session PREFIX`); it refuses above `--trace-max-events` (300000). Raw spans, not the partition:
+`ts`/`dur` in microseconds from the start of the selection, one `pid` per root session, per thread a main
+lane (inference slices named by model, tool slices by tool name, waits in cats `wait_s`,
+`wait_background`, `wait_other`) plus `<thread> ∥2`, `∥3`... lanes where slices overlap, and
+`<thread> bg` lanes for background jobs. Flow arrows link an Agent/Task call to the child's lane, and a
+`C` counter per root plots threads in `inference` and in a tool. Args carry span details, never text.

@@ -566,3 +566,155 @@ def test_intervals_export(tmp_path, capsys):
         ["tool", "Bash"],
         ["wait_s", "S message"],
     ]
+
+
+# ---------------------------------------------------------------- Perfetto trace
+
+from tix import trace  # noqa: E402
+
+
+def _thread(sid, parent, root, spans, lo, hi, long_wait=1800):
+    segs = util.partition(spans, lo, hi, long_wait)
+    b, tools = util.buckets(segs)
+    return {
+        "sid": sid,
+        "parent": parent,
+        "root": root,
+        "kind": "interactive",
+        "project": None,
+        "title": "t",
+        "t0": lo,
+        "wall": hi - lo,
+        "b": b,
+        "tools": tools,
+        "segs": segs,
+        "spans": spans,
+    }
+
+
+def _ts(kind, a, d, name, ref=None, **detail):
+    return util.TSpan(a, a + d, kind, name, detail, None, ref)
+
+
+def _check_trace(events):
+    first_non_meta = next((i for i, e in enumerate(events) if e["ph"] != "M"), len(events))
+    assert all(e["ph"] == "M" for e in events[:first_non_meta])
+    assert all(e["ph"] != "M" for e in events[first_non_meta:])
+    rest = events[first_non_meta:]
+    assert [e["ts"] for e in rest] == sorted(e["ts"] for e in rest)
+    lanes = {}
+    for e in events:
+        if e["ph"] == "X":
+            assert e["dur"] >= 1 and e["ts"] >= 0
+            lanes.setdefault((e["pid"], e["tid"]), []).append(e)
+    for xs in lanes.values():
+        xs.sort(key=lambda e: (e["ts"], -e["dur"]))
+        stack = []
+        for e in xs:
+            end = e["ts"] + e["dur"]
+            while stack and stack[-1] <= e["ts"]:
+                stack.pop()
+            assert not stack or end <= stack[-1], "partial overlap on one lane"
+            stack.append(end)
+    flows = {}
+    for e in events:
+        if e["ph"] in ("s", "f"):
+            flows.setdefault(e["id"], {})[e["ph"]] = e
+            xs = lanes.get((e["pid"], e["tid"]), [])
+            assert any(x["ts"] <= e["ts"] <= x["ts"] + x["dur"] for x in xs)
+    assert all(set(f) == {"s", "f"} for f in flows.values())
+    json.dumps(events)
+    return lanes, flows
+
+
+def test_trace_parallel_tools_get_overflow_lanes_and_flow():
+    parent_spans = [
+        _ts("inference", 0, 2, "m1"),
+        _ts("tool", 1.5, 6, "Bash"),
+        _ts("tool", 1.6, 3, "Read"),  # partially overlaps the Bash slice: its own lane
+        _ts("tool", 2, 9, "Agent", "claude-code:agent-c1"),
+        _ts("background", 3, 20, "Agent", "claude-code:agent-c1", open=True),
+        _ts("wait", 12, 3, "S message"),
+    ]
+    child_spans = [_ts("inference", 3, 4, "m2"), _ts("tool", 7, 1, "Bash")]
+    ts = [
+        _thread("claude-code:P", None, "claude-code:P", parent_spans, 0, 15),
+        _thread("claude-code:agent-c1", "claude-code:P", "claude-code:P", child_spans, 3, 8),
+    ]
+    ev = trace.build(ts, 0, 100)
+    lanes, flows = _check_trace(ev)
+    names = {(e["pid"], e["tid"]): e["args"]["name"] for e in ev if e["name"] == "thread_name"}
+    assert any("∥2" in n for n in names.values()) and any(n.endswith(" bg") for n in names.values())
+    assert [n.split()[0] for n in names.values()][:2] == ["P", "P"]  # parent lanes, then the child
+    assert len(flows) == 1
+    f = next(iter(flows.values()))
+    assert f["f"]["bp"] == "e" and names[(f["f"]["pid"], f["f"]["tid"])].startswith("agent-c1")
+    cats = {e["cat"] for e in ev if e["ph"] == "X"}
+    assert {"inference", "tool", "wait_s", "background"} <= cats
+    counters = [e for e in ev if e["ph"] == "C"]
+    assert counters and all(set(c["args"]) == {"inference", "tools"} for c in counters)
+    assert all(a["args"] != b["args"] for a, b in zip(counters, counters[1:], strict=False))
+
+
+def test_trace_refuses_too_big(tmp_path, capsys):
+    ts = [
+        _thread(
+            "claude-code:P",
+            None,
+            "claude-code:P",
+            [_ts("tool", i, 1, "Bash") for i in range(20)],
+            0,
+            30,
+        )
+    ]
+    import pytest
+
+    with pytest.raises(trace.TooBig):
+        trace.build(ts, 0, 30, max_events=10)
+
+
+trace_span = st.builds(
+    lambda a, d, k, n, ref: _ts(k, a, d, n, ref),
+    st.floats(0, 100),
+    st.floats(0, 40),
+    st.sampled_from(["inference", "tool", "background", "wait", "harness"]),
+    st.sampled_from(["Bash", "Agent", "Read", "S message", "task notification", "m1"]),
+    st.sampled_from([None, "claude-code:agent-c1", "claude-code:agent-c2", "claude-code:agent-zz"]),
+)
+
+
+@given(
+    st.lists(trace_span, max_size=25),
+    st.lists(trace_span, max_size=10),
+    st.lists(trace_span, max_size=10),
+)
+def test_trace_properties(p_spans, c1, c2):
+    ts = [
+        _thread("claude-code:P", None, "claude-code:P", p_spans, 0, 150),
+        _thread("claude-code:agent-c1", "claude-code:P", "claude-code:P", c1, 5, 140),
+        _thread("claude-code:agent-c2", "claude-code:P", "claude-code:P", c2, 10, 120),
+    ]
+    ev = trace.build(ts, 0, 200)
+    _check_trace(ev)
+
+
+def test_trace_cli_writes_valid_file(tmp_path, capsys):
+    p = str(tmp_path / "t.db")
+    con = db.connect(p)
+    write(con, _session())
+    con.commit()
+    con.close()
+    out = tmp_path / "tr.json"
+    cli.main(["--db", p, *_util_args(["--trace", str(out)])])
+    doc = json.loads(out.read_text())
+    _check_trace(doc["traceEvents"])
+    assert doc["traceEvents"][0]["name"] == "process_name"
+    assert (
+        doc["traceEvents"][0]["args"]["name"].startswith("S1 ")
+        or "S1" in doc["traceEvents"][0]["args"]["name"]
+    )
+    import pytest
+
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--db", p, *_util_args(["--trace", str(out), "--trace-max-events", "3"])])
+    assert e.value.code == 2 and "narrow it" in capsys.readouterr().err
