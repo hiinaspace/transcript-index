@@ -1384,3 +1384,193 @@ def test_tail_idle_polling_does_not_read_unchanged_files(tmp_path):
     for i in range(1, 20):
         t.poll(now + i)
     assert t.stats["reads"] == reads
+
+
+# ---------------------------------------------------------------- tail: how runs really end
+
+AID = "aaa111"
+
+
+def sub_rec(line):
+    return line.replace('"sessionId"', f'"isSidechain": true, "agentId": "{AID}", "sessionId"')
+
+
+def sub_setup(tmp_path, lines):
+    live = tmp_path / "proj" / "sess-tail-1" / "subagents" / f"agent-{AID}.jsonl"
+    write_lines(live, [sub_rec(x) for x in lines])
+    return live
+
+
+def states(sent, aid=None, sid="sess-tail-1"):
+    m = Machine(Config())
+    for e in sent:
+        m.apply(e, now=e["ts"] if "ts" in e else time.time())
+    s = m.sessions.get(sid)
+    return {k: a.state for k, a in s.agents.items()} if s else {}
+
+
+def hand_back(sec):
+    return [cc_asst([{"type": "tool_use", "id": "hb1", "name": "SubagentHandback",
+                      "input": {"message": SENTINEL}}], sec, stop="tool_use"),
+            cc_result("hb1", sec + 1)]
+
+
+def test_tail_handback_tool_result_ends_the_subagent(tmp_path):
+    live = sub_setup(tmp_path, [cc_user("task", 0), cc_asst([cc_use("s1", "ls")], 1, stop="tool_use"),
+                                cc_result("s1", 2)])
+    t, sent = mk_tailer(tmp_path)
+    t.tick(now=time.time())
+    assert states(sent)[AID] != "ended"
+    write_lines(live, [sub_rec(x) for x in hand_back(4)], "a")
+    os.utime(live, None)
+    t.poll(time.time() + 5)
+    t.flush()
+    assert [e["ev"] for e in sent][-2:] == ["PostToolUse", "SubagentStop"]
+    assert states(sent)[AID] == "ended" and SENTINEL not in json.dumps(sent)
+    # and a run that was already over when the tailer started never gets a lane
+    t2, sent2 = mk_tailer(tmp_path)
+    t2.tick(now=time.time())
+    assert not [e for e in sent2 if e.get("aid") == AID]
+
+
+def notification(sec, status="completed", tid=AID, kind="task-notification"):
+    body = (f"<task-notification><task-id>{tid}</task-id><status>{status}</status>"
+            f"<result>{SENTINEL}</result></task-notification>")
+    return cc_user(body, sec, origin={"kind": kind})
+
+
+def test_tail_parent_task_notification_ends_the_subagent(tmp_path):
+    main = tmp_path / "proj" / "sess-tail-1.jsonl"
+    write_lines(main, [cc_user("go", 0)])
+    sub_setup(tmp_path, [cc_user("task", 0), cc_asst([{"type": "text", "text": "thinking"}], 1, stop=None)])
+    t, sent = mk_tailer(tmp_path)
+    t.tick(now=time.time())
+    assert states(sent)[AID] == "inference"
+    write_lines(main, [notification(9)], "a")
+    os.utime(main, None)
+    t.poll(time.time() + 6)
+    t.flush()
+    assert states(sent)[AID] == "ended"
+    assert SENTINEL not in json.dumps(sent)
+    # a failed run counts too; a still-running notification does not
+    write_lines(main, [notification(10, status="running")], "a")
+    n = len(sent)
+    t.poll(time.time() + 12)
+    t.flush()
+    assert not [e for e in sent[n:] if e["ev"] == "SubagentStop"]
+
+
+def test_tail_parent_known_before_the_subagent_file_is_seen(tmp_path):
+    main = tmp_path / "proj" / "sess-tail-1.jsonl"
+    write_lines(main, [cc_user("go", 0), notification(5)])
+    sub_setup(tmp_path, [cc_user("task", 0), cc_asst([{"type": "text", "text": "x"}], 1, stop=None)])
+    t, sent = mk_tailer(tmp_path)
+    t.tick(now=time.time())  # parents are seeded first, so the subagent is skipped
+    assert not [e for e in sent if e.get("aid")]
+
+
+def test_tail_task_status_attachment_and_sync_agent_result_end_the_subagent(tmp_path):
+    for mode in ("attachment", "result"):
+        root = tmp_path / mode
+        main = root / "proj" / "sess-tail-1.jsonl"
+        write_lines(main, [cc_user("go", 0)])
+        sub_setup(root, [cc_user("task", 0), cc_asst([{"type": "text", "text": "x"}], 1, stop=None)])
+        t, sent = mk_tailer(root)
+        t.tick(now=time.time())
+        assert states(sent)[AID] == "inference"
+        if mode == "attachment":
+            rec = json.dumps({"type": "attachment", "timestamp": TS0 % 8, "attachment": {
+                "type": "task_status", "taskId": AID, "status": "completed", "deltaSummary": SENTINEL}})
+        else:
+            rec = json.dumps({"type": "user", "sessionId": "sess-tail-1", "timestamp": TS0 % 8,
+                              "toolUseResult": {"agentId": AID, "status": "completed", "prompt": SENTINEL},
+                              "message": {"role": "user", "content": [
+                                  {"type": "tool_result", "tool_use_id": "ag1", "content": SENTINEL}]}})
+        write_lines(main, [rec], "a")
+        os.utime(main, None)
+        t.poll(time.time() + 6)
+        t.flush()
+        assert states(sent)[AID] == "ended", mode
+        assert SENTINEL not in json.dumps(sent)
+    # an async launch result is not a completion
+    root = tmp_path / "launch"
+    main = root / "proj" / "sess-tail-1.jsonl"
+    write_lines(main, [cc_user("go", 0)])
+    sub_setup(root, [cc_user("task", 0), cc_asst([{"type": "text", "text": "x"}], 1, stop=None)])
+    t, sent = mk_tailer(root)
+    t.tick(now=time.time())
+    launch = json.dumps({"type": "user", "sessionId": "sess-tail-1", "timestamp": TS0 % 2,
+                         "toolUseResult": {"agentId": AID, "status": "async_launched", "isAsync": True},
+                         "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "ag1", "content": "x"}]}})
+    write_lines(main, [launch], "a")
+    os.utime(main, None)
+    t.poll(time.time() + 6)
+    t.flush()
+    assert states(sent)[AID] == "inference"
+
+
+def test_tail_records_right_after_a_parent_reported_finish_do_not_revive_the_lane(tmp_path):
+    main = tmp_path / "proj" / "sess-tail-1.jsonl"
+    write_lines(main, [cc_user("go", 0)])
+    live = sub_setup(tmp_path, [cc_user("task", 0), cc_asst([cc_use("s1", "ls")], 1, stop="tool_use")])
+    t, sent = mk_tailer(tmp_path)
+    t.tick(now=time.time())
+    write_lines(main, [notification(5)], "a")
+    os.utime(main, None)
+    t.poll(time.time() + 6)
+    write_lines(live, [sub_rec(cc_result("s1", 7))], "a")  # the run's last record lands just after
+    os.utime(live, None)
+    t.poll(time.time() + 7)
+    t.flush()
+    assert states(sent)[AID] == "ended"
+    write_lines(live, [sub_rec(cc_user("continue", 40)), sub_rec(cc_asst([cc_use("s2", "ls")], 41, stop="tool_use"))], "a")
+    os.utime(live, None)
+    t.poll(time.time() + 8)
+    t.flush()
+    assert states(sent)[AID] == "tool"  # a resumed agent is shown again
+
+
+def test_tail_quiet_inference_means_done_for_subagents_and_idle_for_main(tmp_path):
+    main = tmp_path / "proj" / "sess-tail-1.jsonl"
+    write_lines(main, [cc_user("go", 0)])
+    live = sub_setup(tmp_path, [cc_user("task", 0), cc_asst([{"type": "text", "text": "x"}], 1, stop=None)])
+    t, sent = mk_tailer(tmp_path)
+    t.tick(now=time.time())
+    assert states(sent) == {"main": "inference", AID: "inference"}
+    t.poll(time.time() + live_tail.QUIET - 30)  # not quiet long enough yet
+    t.flush()
+    assert states(sent) == {"main": "inference", AID: "inference"}
+    t.poll(time.time() + live_tail.QUIET + 30)
+    t.flush()
+    assert states(sent) == {"main": "idle", AID: "ended"}
+    m = Machine(Config())
+    for e in sent:
+        m.apply(e, now=e["ts"] if "ts" in e else time.time())
+    assert m.shown(m.sessions["sess-tail-1"].agents["main"], time.time()) == "idle"
+    assert [e["ev"] for e in sent].count("Stop") == 1  # fired once, not on every poll
+    # growth brings the main agent back
+    write_lines(main, [cc_user("back", 50)], "a")
+    os.utime(main, None)
+    t.poll(time.time() + live_tail.QUIET + 40)
+    t.flush()
+    assert states(sent)["main"] == "inference"
+
+
+def test_tail_quiet_tool_or_wait_is_left_alone_and_seed_applies_quiet_too(tmp_path):
+    main = tmp_path / "proj" / "sess-tail-1.jsonl"
+    write_lines(main, [cc_user("go", 0), cc_asst([cc_use("t1", "sleep 600")], 1, stop="tool_use")])
+    t, sent = mk_tailer(tmp_path)
+    t.tick(now=time.time())
+    t.poll(time.time() + live_tail.QUIET * 3)
+    t.flush()
+    assert states(sent)["main"] == "tool"  # a long tool with no growth is believable
+    # a session that is quiet in inference already when the tailer starts is idle straight away
+    root = tmp_path / "old"
+    f2 = root / "proj" / "sess-tail-1.jsonl"
+    write_lines(f2, [cc_user("go", 0)])
+    old = time.time() - live_tail.QUIET - 60
+    os.utime(f2, (old, old))
+    t2, sent2 = mk_tailer(root)
+    t2.tick(now=time.time())
+    assert states(sent2)["main"] == "idle"
+    assert sent2[-1]["ev"] == "Notification" and sent2[-1]["ntype"] == "idle_prompt"

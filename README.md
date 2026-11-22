@@ -88,6 +88,8 @@ failure); an assistant record that ends its turn is a stop; "[Request interrupte
 miss); usage becomes the context numbers and model id (Codex also reports its window size). Cards from the tailer
 carry a small "transcript" marker.
 
+How a run ends: a finished subagent is marked done when (1) its own file ends with the result of its hand-back tool call (`SubagentHandback`, the real ending of nearly all finished subagents here), or (2) its parent's transcript reports it finished (a task-notification or task-status record, or a synchronous Agent call returning, naming the agent id), or (3) as a fallback, it sat in inference with no transcript growth for 3 minutes. The same quiet rule shows a main agent as idle rather than inference. A quiet tool or a quiet wait is believable and is left alone.
+
 What cannot be inferred: permission prompts and elicitation dialogs leave nothing in a transcript, so a session
 waiting on a permission shows as a tool running (a long one). A tool's start is when its assistant record was written
 and its end when the result record was written, so timings can be off by the model's write delay. Agents of the same

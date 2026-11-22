@@ -40,6 +40,11 @@ CHUNK = 4 * 1024 * 1024
 BATCH_BYTES = 12 * 1024
 QUEUE_MAX = 20000
 INTERRUPT = "[Request interrupted"
+QUIET = 180.0  # inference with no transcript growth this long is not a model call: idle / done
+TERMINAL_TOOLS = frozenset({"SubagentHandback"})  # a subagent's last act; its result ends the run
+DONE_STATUS = frozenset({"completed", "failed", "killed", "cancelled", "stopped", "error"})
+_TASK_ID = re.compile(r"<task-id>([A-Za-z0-9_-]{1,80})</task-id>")
+_STATUS = re.compile(r"<status>([a-z_]{1,20})</status>")
 
 
 def default_roots() -> list[str]:
@@ -82,6 +87,11 @@ class F:
     started: bool = False
     pend: dict = field(default_factory=dict)  # usage waiting for the next event
     last_stop: bool = False  # newest record ended the turn (a finished subagent)
+    phase: str = ""  # what the events so far imply: "inference", "tool" or "stop"
+    open: set = field(default_factory=set)
+    terminal: set = field(default_factory=set)  # ids of open hand-back tool calls
+    ended_ts: float = 0.0  # the parent reported this subagent finished at this time
+    quiet_done: bool = False
 
 
 class Mapper:
@@ -89,6 +99,7 @@ class Mapper:
 
     def __init__(self, f: F):
         self.f = f
+        self.completed: list = []  # (agent id, ts) the parent's transcript says have finished
 
     def _ev(self, out: list, ev: str, ts, **k):
         f = self.f
@@ -108,6 +119,17 @@ class Mapper:
             e.update(f.pend)
             f.pend = {}
         out.append(e)
+        if ev == "PreToolUse":
+            f.open.add(e.get("tuid") or f"?{len(f.open)}")
+            f.phase = "tool"
+        elif ev in ("PostToolUse", "PostToolUseFailure"):
+            f.open.discard(e.get("tuid"))
+            f.phase = "tool" if f.open else "inference"
+        elif ev in ("UserPromptSubmit", "SubagentStart"):
+            f.phase = "inference"
+        elif ev in ("Stop", "SubagentStop"):
+            f.open.clear()
+            f.phase = "stop"
 
     def _usage(self, u, model, lim=0):
         if not isinstance(u, dict):
@@ -127,9 +149,15 @@ class Mapper:
     def claude(self, rec: dict, out: list) -> None:
         f = self.f
         t = rec.get("type")
+        is_sub = f.kind == "sub"
+        if t == "attachment" and not is_sub:
+            a = rec.get("attachment")
+            if isinstance(a, dict) and a.get("type") == "task_status" \
+                    and a.get("status") in DONE_STATUS and isinstance(a.get("taskId"), str):
+                self.completed.append((a["taskId"][:80], _ts(rec.get("timestamp"))))
+            return
         if t not in ("user", "assistant"):
             return
-        is_sub = f.kind == "sub"
         if rec.get("isSidechain") is True and not is_sub:
             return  # inline subagent records: the subagent files carry them
         sid = rec.get("sessionId")
@@ -141,6 +169,10 @@ class Mapper:
         if isinstance(cwd, str) and cwd:
             f.cwd = cwd[:300]
         ts = _ts(rec.get("timestamp"))
+        if is_sub and f.ended_ts:
+            if ts is not None and ts <= f.ended_ts + 10:
+                return  # the tail of a run the parent already reported finished
+            f.ended_ts = 0.0  # later records: the agent was resumed
         if is_sub and not f.started:
             f.started = True
             self._ev(out, "SubagentStart", ts)
@@ -163,6 +195,8 @@ class Mapper:
                     tuid = b.get("id") if isinstance(b.get("id"), str) else None
                     name = b.get("name") if isinstance(b.get("name"), str) else "tool"
                     inp = b.get("input")
+                    if is_sub and name in TERMINAL_TOOLS and tuid:
+                        f.terminal.add(tuid)
                     cmd = ""
                     if name == "Bash" and isinstance(inp, dict):
                         cmd = cmd_label(inp.get("command"))
@@ -180,9 +214,25 @@ class Mapper:
                 tuid = b.get("tool_use_id") if isinstance(b.get("tool_use_id"), str) else None
                 self._ev(out, "PostToolUseFailure" if b.get("is_error") is True else "PostToolUse",
                          ts, tuid=tuid)
+                if is_sub and tuid in f.terminal:  # the hand-back went through: this run is over
+                    f.terminal.discard(tuid)
+                    f.last_stop = True
+                    f.started = False
+                    self._ev(out, "SubagentStop", ts)
+            tr = rec.get("toolUseResult")
+            if not is_sub and isinstance(tr, dict) and isinstance(tr.get("agentId"), str) \
+                    and tr.get("status") in DONE_STATUS:
+                self.completed.append((tr["agentId"][:80], ts))  # a synchronous Agent call returned
             return
         if rec.get("isMeta") or is_sub:
             return
+        origin = rec.get("origin")
+        if isinstance(origin, dict) and origin.get("kind") == "task-notification":
+            raw = "".join(b.get("text", "") for b in content
+                          if isinstance(b, dict) and isinstance(b.get("text"), str))
+            tid, st = _TASK_ID.search(raw), _STATUS.search(raw)
+            if tid and st and st.group(1) in DONE_STATUS:
+                self.completed.append((tid.group(1), ts))
         text = "".join(b.get("text", "") for b in content
                        if isinstance(b, dict) and b.get("type") == "text"
                        and isinstance(b.get("text"), str))
@@ -318,6 +368,7 @@ class Tailer:
         self.queue: list[dict] = []
         self.post_fn = post or self._post
         self.boot = None
+        self.done: dict[tuple, float] = {}  # (session, agent) -> when the parent saw it finish
         self.failed = False
         self.next_scan = 0.0
         self.stats = {"polls": 0, "reads": 0, "events": 0, "posted": 0}
@@ -327,9 +378,13 @@ class Tailer:
 
     def scan(self, now: float) -> None:
         self.next_scan = now + SCAN
-        for path, _m in discover(self.roots, now - self.since):
-            if path not in self.files:
-                self.add(path, seed=True)
+        found = [p for p, _m in discover(self.roots, now - self.since) if p not in self.files]
+        found.sort(key=lambda p: kind_of(p) == "sub")  # parents first: they say which agents are done
+        for path in found:
+            self.add(path, seed=True)
+        cut = now - self.since
+        for k in [k for k, v in self.done.items() if v < cut]:
+            del self.done[k]
 
     def add(self, path: str, seed: bool) -> None:
         kind = kind_of(path)
@@ -352,7 +407,7 @@ class Tailer:
         self.files[path] = f
         self.seed(f)
 
-    def seed(self, f: F) -> None:
+    def seed(self, f: F, now: float | None = None) -> None:
         """Read the tail to establish current state and context; follow from the end."""
         try:
             st = os.stat(f.path)
@@ -361,14 +416,48 @@ class Tailer:
             return
         f.ino, f.mtime, f.size = st.st_ino, st.st_mtime, st.st_size
         f.off = max(0, st.st_size - SEED_TAIL)
-        f.started = False
+        f.started = f.last_stop = f.quiet_done = False
+        f.phase, f.open, f.terminal = "", set(), set()
         out: list = []
+        done_at = self.done.get((f.sid, f.aid)) if f.kind == "sub" else None
+        f.ended_ts = done_at or 0.0
         self._consume(f, out, drop_first=f.off > 0)
-        if f.kind == "sub" and f.last_stop:
+        self._quiet(f, out, time.time() if now is None else now)
+        if f.kind == "sub" and (f.last_stop or done_at):
             out = []  # a finished subagent is not worth a lane
             f.started = False
         self.queue.extend(out)
         self.stats["events"] += len(out)
+
+    def _quiet(self, f: F, out: list, now: float) -> None:
+        """No growth for QUIET seconds while the last event left the agent in inference: a model
+        call does not take that long, so the run is over (subagent) or the session is idle (main).
+        A quiet tool or a quiet wait is believable and is left alone."""
+        if f.phase != "inference" or f.quiet_done or not f.sid or now - f.mtime < QUIET:
+            return
+        f.quiet_done = True
+        m = Mapper(f)
+        if f.kind == "sub":
+            if f.started:
+                m._ev(out, "SubagentStop", f.mtime)
+                f.started = False
+                f.last_stop = True
+            f.phase = "stop"
+        else:
+            m._ev(out, "Stop", f.mtime)
+            m._ev(out, "Notification", f.mtime, ntype="idle_prompt")
+
+    def _completions(self, sid: str, comps: list, out: list) -> None:
+        """The parent's transcript says these agents finished: stop their lanes now."""
+        for aid, ts in comps:
+            ts = ts or time.time()
+            self.done[(sid, aid)] = ts
+            for f in self.files.values():
+                if f.kind == "sub" and f.aid == aid and f.sid == sid:
+                    f.ended_ts = ts
+                    if f.started:
+                        Mapper(f)._ev(out, "SubagentStop", ts)
+                        f.started, f.last_stop = False, True
 
     def reseed_all(self) -> None:
         for f in list(self.files.values()):
@@ -405,6 +494,8 @@ class Tailer:
             if isinstance(rec, dict):
                 m.feed(rec, out)
         m.flush_usage(out)
+        if m.completed:
+            self._completions(f.sid, m.completed, out)
 
     def poll(self, now: float) -> None:
         for f in list(self.files.values()):
@@ -424,12 +515,16 @@ class Tailer:
                 f.ino = st.st_ino
                 if f.kind == "claude":
                     f.sid = ""
-                self.seed(f)
+                self.seed(f, now)
                 continue
+            out: list = []
             if st.st_size == f.size and st.st_mtime == f.mtime:
+                self._quiet(f, out, now)
+                self.queue.extend(out)
+                self.stats["events"] += len(out)
                 continue
             f.size, f.mtime = st.st_size, st.st_mtime
-            out: list = []
+            f.quiet_done = False
             self._consume(f, out)
             self.queue.extend(out)
             self.stats["events"] += len(out)
