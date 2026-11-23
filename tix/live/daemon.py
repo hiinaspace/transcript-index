@@ -101,6 +101,8 @@ class Hub:
         """One event, or a list of up to MAX_BATCH (the tailer batches). Returns True when any
         event was accepted (dropped tail events count as accepted)."""
         if isinstance(payload, list):
+            if not payload:
+                return True  # an empty batch is the tailer's boot-id probe
             payload = payload[:MAX_BATCH]
             return any([self._ingest1(p) for p in payload])
         return self._ingest1(payload)

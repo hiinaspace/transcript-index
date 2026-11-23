@@ -1578,3 +1578,86 @@ def test_tail_quiet_tool_or_wait_is_left_alone_and_seed_applies_quiet_too(tmp_pa
     t2.tick(now=time.time())
     assert states(sent2)["main"] == "idle"
     assert sent2[-1]["ev"] == "Notification" and sent2[-1]["ntype"] == "idle_prompt"
+
+
+def test_tail_drains_more_than_one_chunk_before_calling_a_file_caught_up(tmp_path, monkeypatch):
+    monkeypatch.setattr(live_tail, "CHUNK", 600)
+    f = tmp_path / "proj" / "sess-tail-1.jsonl"
+    write_lines(f, [cc_user("hi", 0)])
+    t, sent = mk_tailer(tmp_path)
+    t.tick(now=time.time())
+    lines = [cc_asst([cc_use("tu1", "sleep")], 1, stop="tool_use"), cc_result("tu1", 2)]
+    lines += [cc_user("pad " + "x" * 300, 3) for _ in range(12)]
+    lines += [cc_asst([{"type": "text", "text": "ok"}], 4, stop="end_turn")]
+    write_lines(f, lines, "a")
+    now = time.time()
+    for i in range(1, 30):  # the file never changes again: only the unread backlog drives polls
+        t.poll(now + i * 10)
+        t.flush()
+    assert [e["ev"] for e in sent if e["ev"] in ("Stop",)] == ["Stop"]
+
+
+def test_tail_status_codes_retry_transient_and_report_permanent(tmp_path, capsys):
+    f = tmp_path / "proj" / "sess-tail-1.jsonl"
+    write_lines(f, [cc_user("hi", 0)])
+    codes = [503]
+    got = []
+
+    def post(body):
+        if body != b"[]":
+            got.append(codes[0])
+        return (codes[0] if body != b"[]" else 204), "b1"
+
+    t = live_tail.Tailer("http://127.0.0.1:1/hook", [str(tmp_path)], 10**6, post=post)
+    t.tick(now=time.time())
+    assert t.queue and t.stats["posted"] == 0  # 503: kept
+    codes[0] = 404
+    t.flush()
+    assert not t.queue and t.stats["posted"] == 0 and t.stats["rejected"] == 1
+    assert "404" in capsys.readouterr().err
+
+
+def test_tail_resyncs_before_sending_deltas_to_a_restarted_daemon(tmp_path):
+    f = tmp_path / "proj" / "sess-tail-1.jsonl"
+    write_lines(f, [cc_user("hi", 0)])
+    boot = ["b1"]
+    hub = []
+
+    def post(body):
+        for e in json.loads(body):
+            hub.append(e)
+        return 204, boot[0]
+
+    t = live_tail.Tailer("http://127.0.0.1:1/hook", [str(tmp_path)], 10**6, post=post)
+    t.tick(now=time.time())
+    boot[0] = "b2"
+    hub.clear()  # the new daemon knows nothing
+    write_lines(f, [cc_asst([cc_use("tu1", "sleep 9")], 5, stop="tool_use")], "a")
+    os.utime(f, None)
+    t.probed = 0.0
+    t.poll(time.time() + 10)
+    t.flush()
+    m = Machine(Config())
+    for e in hub:
+        m.apply(e, now=e["ts"])
+    ag = m.sessions["sess-tail-1"].agents["main"]
+    assert ag.state == "tool"  # the running tool survives the resync
+
+
+def test_tail_notices_a_restart_with_nothing_to_send(tmp_path):
+    f = tmp_path / "proj" / "sess-tail-1.jsonl"
+    write_lines(f, [cc_user("hi", 0)])
+    boot = ["b1"]
+    n = []
+
+    def post(body):
+        n.extend(json.loads(body))
+        return 204, boot[0]
+
+    t = live_tail.Tailer("http://127.0.0.1:1/hook", [str(tmp_path)], 10**6, post=post)
+    t.tick(now=time.time())
+    assert len(n) == 1
+    boot[0] = "b2"
+    t.probed = 0.0  # the idle probe is due
+    t.flush()
+    assert len(n) == 2 and n[1]["ev"] == "UserPromptSubmit"

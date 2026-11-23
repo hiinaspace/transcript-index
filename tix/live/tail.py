@@ -60,6 +60,8 @@ SEED_TAIL = 512 * 1024
 CHUNK = 4 * 1024 * 1024
 BATCH_BYTES = 12 * 1024
 QUEUE_MAX = 20000
+PROBE_BUSY = 1.0  # seconds between boot-id probes while there is something to send
+PROBE_IDLE = 10.0  # ...and while there is not (a restarted daemon must get state back)
 INTERRUPT = "[Request interrupted"
 QUIET = 180.0  # inference with no transcript growth this long is not a model call: idle / done
 TERMINAL_TOOLS = frozenset({"SubagentHandback"})  # a subagent's last act; its result ends the run
@@ -402,8 +404,10 @@ class Tailer:
         self.boot = None
         self.done: dict[tuple, float] = {}  # (session, agent) -> when the parent saw it finish
         self.failed = False
+        self.probed = 0.0
+        self.warned = 0.0
         self.next_scan = 0.0
-        self.stats = {"polls": 0, "reads": 0, "events": 0, "posted": 0}
+        self.stats = {"polls": 0, "reads": 0, "events": 0, "posted": 0, "rejected": 0}
         self.tgt = hook.target(url)
 
     # ---- files ---------------------------------------------------------------------
@@ -498,18 +502,20 @@ class Tailer:
                 f.sid = ""
             self.seed(f)
 
-    def _consume(self, f: F, out: list, drop_first: bool = False) -> None:
-        """Read from f.off to the last complete line; map records into `out`."""
+    def _consume(self, f: F, out: list, drop_first: bool = False) -> bool:
+        """Read from f.off to the last complete line; map records into `out`. True when a full
+        chunk was read, so more complete data may still be waiting."""
         try:
             data = _read(f.path, f.off, CHUNK)
         except OSError:
-            return
+            return False
         self.stats["reads"] += 1
+        more = len(data) >= CHUNK
         end = data.rfind(b"\n")
         if end < 0:
-            if len(data) >= CHUNK:
+            if more:
                 f.off += len(data)  # a single enormous line: skip it
-            return
+            return more
         body = data[: end + 1]
         f.off += len(body)
         lines = body.split(b"\n")
@@ -528,6 +534,7 @@ class Tailer:
         m.flush_usage(out)
         if m.completed:
             self._completions(f.sid, m.completed, out)
+        return more
 
     def poll(self, now: float) -> None:
         for f in list(self.files.values()):
@@ -557,7 +564,9 @@ class Tailer:
                 continue
             f.size, f.mtime = st.st_size, st.st_mtime
             f.quiet_done = False
-            self._consume(f, out)
+            if self._consume(f, out):
+                f.size = -1  # unread data is left: do not take the next poll for "unchanged"
+                f.next_poll = 0.0
             self.queue.extend(out)
             self.stats["events"] += len(out)
 
@@ -583,7 +592,30 @@ class Tailer:
         finally:
             c.close()
 
+    def _probe(self, now: float) -> bool:
+        """Ask the daemon for its boot id with an empty batch; on a new one, drop the stale queue
+        and reseed, so deltas are never applied to a restarted daemon before its state is back.
+        False when the daemon cannot be reached."""
+        self.probed = now
+        try:
+            res = self.post_fn(b"[]")
+        except OSError:
+            self.failed = True
+            return False
+        boot = res[1] if res else None
+        if boot and ((self.boot and boot != self.boot) or self.failed):
+            self.boot, self.failed = boot, False
+            self.queue.clear()  # the reseed below re-derives current state from the files
+            self.reseed_all()
+        elif boot:
+            self.boot = boot
+        return True
+
     def flush(self) -> None:
+        now = time.time()
+        if now - self.probed >= (PROBE_BUSY if self.queue else PROBE_IDLE) and self.tgt is not None:
+            if not self._probe(now):
+                return
         if len(self.queue) > QUEUE_MAX:
             del self.queue[: len(self.queue) - QUEUE_MAX]
         while self.queue:
@@ -605,13 +637,23 @@ class Tailer:
             except OSError:
                 self.failed = True
                 return  # keep the queue; try again next tick
+            status = res[0] if res else 204
+            if status == 429 or status == 408 or status >= 500:
+                return  # transient (proxy, overload): keep the batch and retry next tick
             del self.queue[:take]
+            if status >= 300:  # permanent: wrong URL or a refused batch; say so, once in a while
+                self.stats["rejected"] += take
+                if time.time() - self.warned > 60:
+                    self.warned = time.time()
+                    print(f"tix live tail: daemon answered {status}; dropped {take} events", file=sys.stderr)
+                continue
             self.stats["posted"] += take
             if res is None:
                 continue
             boot = res[1]
             if boot and self.boot and boot != self.boot or self.failed:
                 self.boot, self.failed = boot or self.boot, False
+                self.queue.clear()
                 self.reseed_all()  # the daemon restarted (or was away): send current state again
                 continue
             self.boot = boot or self.boot
