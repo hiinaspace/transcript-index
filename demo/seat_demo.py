@@ -8,6 +8,7 @@ Waits poll the seat's /api/turns and the tmux pane, never fixed sleeps. Marks br
 waits so camera.py can compress them:  --speed wait_a0:wait_a1:6 ...
 """
 import json
+import re
 import subprocess
 import sys
 import time
@@ -40,7 +41,7 @@ def until(fn, timeout, what):
         v = fn()
         if v:
             return v
-        time.sleep(0.4)
+        r.hold(0.4)  # not time.sleep: keeps Playwright's loop running so screencast frames are acked
     raise TimeoutError(what)
 
 
@@ -94,9 +95,10 @@ with Rec(out, wrap, chrome=chrome, wait=2) as r:
     r.hold(1.5)
     r.wheel(-700, steps=20, dur=1.0)
     r.click_el(seat.get_by_text("System prompt").first)
-    r.click_el(seat.get_by_text("Tools (13)"))     # and the tools it offered the model
+    tools = seat.get_by_text(re.compile(r"^Tools \(\d+\)"))     # and the tools it offered the model
+    r.click_el(tools.first)
     r.hold(3.0)
-    r.click_el(seat.get_by_text("Tools (13)"))
+    r.click_el(tools.first)
     r.focus()
     r.hold(0.8)
 
@@ -124,9 +126,8 @@ with Rec(out, wrap, chrome=chrome, wait=2) as r:
     r.mark("wait_b3")
     r.focus(rect=SEAT_BOT)
     r.hold(2.5)
+    pick("free")      # first, so a third call that arrives meanwhile is not held; then release the held one
     r.click_el(seat.get_by_role("button", name="Release unchanged"))
-    r.hold(0.4)
-    pick("free")
     r.focus()
     r.mark("wait_b4")
     until(lambda: "Worked for" in pane().split("Find out why")[-1], 180, "codex finished")
