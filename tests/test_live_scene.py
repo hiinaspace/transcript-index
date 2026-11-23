@@ -46,6 +46,8 @@ def test_site_rejects_bad(doc):
     ('bash -c "ssh agent-box ls"', "agent-box"),
     ("cc-job run x", "cluster"),
     ("local-job -- cargo test", "agent-box"),
+    ("cd /work\nssh gpu-box nvidia-smi", "gpu-box"),
+    ("cd /work &&\\\n ssh gpu-box ls", "gpu-box"),
 ])
 def test_command_to_box(cmd, want):
     assert box(cmd) == want
@@ -53,6 +55,7 @@ def test_command_to_box(cmd, want):
 
 @pytest.mark.parametrize("cmd", [
     "echo ssh node-a", 'git commit -m "ssh gpu-box"', "ssh unknown ls", "ls /tmp", "", "grep ssh gpu-box f",
+    'echo "a\nssh gpu-box ls"', "echo a \\\n ssh gpu-box",
 ])
 def test_command_negative(cmd):
     assert box(cmd) is None

@@ -175,7 +175,38 @@ _REMOTE = re.compile(r"(?:[^@/:\s]+@)?([^@/:\s\[\]]+):")
 _SHELLS = frozenset({"bash", "sh", "zsh", "dash"})
 
 
+def _newlines_to_semicolons(command: str) -> str:
+    """An unquoted newline ends a command like `;` does; one inside quotes, or escaped, does not."""
+    out, q, i = [], "", 0
+    while i < len(command):
+        c = command[i]
+        if q == "'":
+            q = "" if c == "'" else q
+        elif q == '"':
+            if c == "\\" and i + 1 < len(command):
+                out.append(c)
+                i += 1
+                c = command[i]
+            elif c == '"':
+                q = ""
+        elif c == "\\" and i + 1 < len(command):
+            if command[i + 1] == "\n":
+                i += 2  # line continuation
+                continue
+            out.append(c)
+            i += 1
+            c = command[i]
+        elif c in "'\"":
+            q = c
+        elif c == "\n":
+            c = ";"
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def _segments(command: str) -> list[list[str]]:
+    command = _newlines_to_semicolons(command)
     lex = shlex.shlex(command, posix=True, punctuation_chars=";&|()")
     lex.whitespace_split = True
     segs: list[list[str]] = [[]]
