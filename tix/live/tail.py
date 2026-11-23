@@ -459,6 +459,14 @@ class Tailer:
         out: list = []
         done_at = self.done.get((f.sid, f.aid)) if f.kind == "sub" else None
         f.ended_ts = done_at or 0.0
+        if f.kind == "codex" and f.off > 0:  # the header (cwd, id) is not in a bounded suffix
+            try:
+                first = _read(f.path, 0, 65536).split(b"\n", 1)[0]
+                rec = json.loads(first)
+                if isinstance(rec, dict) and rec.get("type") == "session_meta":
+                    Mapper(f).feed(rec, out)
+            except (OSError, ValueError):
+                pass
         self._consume(f, out, drop_first=f.off > 0)
         self._quiet(f, out, time.time() if now is None else now)
         if f.kind == "sub" and (f.last_stop or f.ended_ts):  # ended_ts is cleared by a resumed run

@@ -1697,3 +1697,18 @@ def test_tail_failed_handback_does_not_end_the_subagent(tmp_path):
     t.flush()
     assert "SubagentStop" not in [e["ev"] for e in sent]
     assert states(sent)[AID] != "ended"
+
+
+def test_tail_codex_seed_reads_the_header_when_the_suffix_has_none(tmp_path):
+    ids = "01a20517-243e-7cf1-88ca-39cf28969cb7"
+    p = tmp_path / "2026" / "11" / "22" / f"rollout-2026-11-22T10-00-00-{ids}.jsonl"
+    pad = {"timestamp": TS0 % 2, "type": "response_item", "payload": {"type": "message", "role": "user",
+           "content": [{"type": "input_text", "text": "x" * 4000}]}}
+    recs = [{"timestamp": TS0 % 0, "type": "session_meta", "payload": {"id": ids, "cwd": str(tmp_path)}}]
+    recs += [pad] * 160  # past the seed window
+    recs += [{"timestamp": TS0 % 5, "type": "event_msg", "payload": {"type": "task_started"}}]
+    write_lines(p, [json.dumps(r) for r in recs])
+    assert p.stat().st_size > live_tail.SEED_TAIL
+    t, sent = mk_tailer(tmp_path)
+    t.tick(now=time.time())
+    assert sent and all(e["cwd"] == str(tmp_path) for e in sent)
