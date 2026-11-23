@@ -34,6 +34,7 @@ URL = os.environ.get("TIX_LIVE_URL", "http://127.0.0.1:8766/hook")
 LABEL_CHARS = 24
 SUBCMD_TOOLS = frozenset("git uv cargo npm pnpm kubectl docker nix systemctl gh tix".split())
 _ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_WORD = re.compile(r"[A-Za-z0-9._+/-]+")
 _PROG = re.compile(r"[A-Za-z0-9._+-]{1,%d}" % LABEL_CHARS)
 _SUB = re.compile(r"[a-z][a-z0-9-]{0,%d}" % (LABEL_CHARS - 1))
 TAIL_BYTES = 256 * 1024
@@ -89,6 +90,8 @@ def cmd_label(command):
         else:
             break
     if i >= len(words):
+        return "?"
+    if not _WORD.fullmatch(words[i]):  # redirections (`</x tool`), expansions, globs: fail closed
         return "?"
     prog = os.path.basename(words[i])
     if not _PROG.fullmatch(prog):

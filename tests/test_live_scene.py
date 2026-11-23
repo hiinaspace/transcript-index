@@ -21,7 +21,9 @@ def test_example_site_parses():
     ids = [b.id for b in SITE.boxes]
     assert {"laptop", "agent-box", "gpu-box", "cluster", "node-a", "legacy-box"} <= set(ids)
     assert SITE.children("cluster")
-    assert "prom" not in json.dumps(SITE.public()) or True
+    pub = SITE.public()
+    assert all(set(b) == {"id", "label", "kind", "parent"} for b in pub)
+    assert "prom" not in json.dumps(pub)
 
 
 @pytest.mark.parametrize("doc", [

@@ -522,6 +522,10 @@ LABELS = [
     ("--token=SECRETVAL cmd", "?"),
     ("$(cat SECRETVAL) x", "?"),
     ("curl --data 'k SECRETVAL' https://example.invalid", "curl"),
+    ("</tmp/private-filename tool", "?"),
+    ("< /tmp/input tool", "?"),
+    ("2>/tmp/errfile-SECRETVAL tool", "?"),
+    (">out-SECRETVAL tool", "?"),
     ("", ""),
 ]
 
