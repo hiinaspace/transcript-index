@@ -80,13 +80,15 @@ ctrl+s (or Enter on an empty line) sends; pi runs the tools and the results appe
 loopback only; if the web page answers first, ip shows that reply instead.
 
 ```
-cd dual && npm install                 # pins pi 0.73.1; node_modules is gitignored
+cd dual && npm ci                      # pins pi 0.73.1; node_modules is gitignored and tagged CACHEDIR.TAG (postinstall)
 uv run tix seat serve                  # terminal 0
 node dual/ip.mjs                       # terminal 2 (right); --url=http://127.0.0.1:PORT or IP_URL
 # terminal 1 (left): the pi command printed by `uv run tix seat pi-config`
 ```
 Tests: `cd dual && npm test` (argument parsing); `tests/test_dual.py` is the pty smoke test, run with
-`TIX_SEAT_PI=<pi> TIX_DUAL_NODE=$(which node)`.
+`TIX_SEAT_PI=<pi> TIX_DUAL_NODE=$(which node)` (the escaping and seat-restart tests need only `TIX_DUAL_NODE`).
+ip refuses a non-loopback `--url`/`IP_URL`, never follows redirects, and prints seat-provided text with
+terminal control characters made visible.
 
 ## Sources
 

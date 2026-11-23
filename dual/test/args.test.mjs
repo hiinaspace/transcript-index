@@ -33,3 +33,23 @@ test("usage and bashTool", () => {
   assert.equal(bashTool([read]), null);
   assert.equal(tokenize("a 'b c' d").length, 3);
 });
+
+const edit = { name: "edit", parameters: { type: "object", required: ["path", "edits"],
+  properties: { path: { type: "string" }, edits: { type: "array" } } } };
+test("structured values keep their JSON quotes", () => {
+  const want = [{ oldText: "a", newText: "b" }];
+  assert.deepEqual(parseCall(edit, 'f edits=[{"oldText":"a","newText":"b"}]').args, { path: "f", edits: want });
+  assert.deepEqual(parseCall(edit, `f edits='[{"oldText":"a b","newText":"c"}]'`).args.edits, [{ oldText: "a b", newText: "c" }]);
+});
+test("numbers must be finite and integers whole", () => {
+  assert.match(parseCall(read, "a offset=Infinity").error, /expected integer/);
+  assert.match(parseCall(read, "a offset=1.5").error, /expected integer/);
+  assert.deepEqual(parseCall(bash, "x timeout=1.5").args, { command: "x", timeout: 1.5 });
+  assert.match(parseCall(bash, "x timeout=Infinity").error, /expected number/);
+});
+test("bashTool needs a real shell-tool name", () => {
+  const show = { name: "show_status", parameters: { type: "object", required: ["what"], properties: { what: { type: "string" } } } };
+  assert.equal(bashTool([show, bash]).name, "bash");
+  assert.equal(bashTool([show]), null);
+  assert.equal(bashTool([{ ...bash, name: "run_command" }]).name, "run_command");
+});
