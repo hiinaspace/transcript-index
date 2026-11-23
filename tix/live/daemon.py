@@ -119,6 +119,8 @@ class Hub:
                     return True  # hooks are reporting this session: they win
             else:
                 self.hook_seen[e["sid"]] = now
+                if len(self.hook_seen) > 256:  # entries past their grace suppress nothing
+                    self.hook_seen = {k: v for k, v in self.hook_seen.items() if now - v < self.hook_grace}
             e["ts"] = self.m._ts(e, now)  # one effective timestamp for state and recording
             self.events += 1
             sid = self.m.apply(e, now)
@@ -193,7 +195,9 @@ class Hub:
         with self.lock:
             self.touched |= set(self.m.sessions)
             self.wake.set()
-            self._publish("config", self.scene_config())
+            c = self.m.cfg  # pages derive states from the thresholds: tell the ones already open
+            self._publish("config", {**self.scene_config(), "cfg": {
+                "long_tool": c.long_tool, "very_long_tool": c.very_long_tool, "idle_after": c.idle_after}})
 
     def snapshot(self) -> dict:
         rooms = self.rooms()

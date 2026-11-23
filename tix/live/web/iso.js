@@ -82,7 +82,7 @@ function connectLive(done){
   es.addEventListener("session",e=>{const d=JSON.parse(e.data);off(d);M.sessions.set(d.session.sid,d.session);onChange()});
   es.addEventListener("gone",e=>{const d=JSON.parse(e.data);off(d);M.sessions.delete(d.sid);onChange()});
   es.addEventListener("metrics",e=>{M.metrics=JSON.parse(e.data);onChange(true)});
-  es.addEventListener("config",e=>{const d=JSON.parse(e.data);M.site=d.site||[];M.rooms=d.rooms||[];onChange()});
+  es.addEventListener("config",e=>{const d=JSON.parse(e.data);if(d.cfg)Object.assign(M.cfg,d.cfg);M.site=d.site||[];M.rooms=d.rooms||[];onChange()});
 }
 
 /* ---------- rooms: a colour per room (the mascot is tinted with it) ---------- */

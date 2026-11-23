@@ -1712,3 +1712,21 @@ def test_tail_codex_seed_reads_the_header_when_the_suffix_has_none(tmp_path):
     t, sent = mk_tailer(tmp_path)
     t.tick(now=time.time())
     assert sent and all(e["cwd"] == str(tmp_path) for e in sent)
+
+
+def test_config_event_carries_the_thresholds_for_open_pages():
+    hub = daemon.Hub(Config())
+    got = []
+    hub._publish = lambda kind, data: got.append((kind, data))
+    hub.set_config({"cfg": {"long_tool": 3.5, "very_long_tool": 20, "idle_after": 9}})
+    kind, data = got[-1]
+    assert kind == "config" and data["cfg"] == {"long_tool": 3.5, "very_long_tool": 20.0, "idle_after": 9.0}
+
+
+def test_hook_seen_is_pruned_once_grace_has_passed():
+    hub = daemon.Hub(Config(), hook_grace=0.05)
+    for i in range(300):
+        hub.ingest({"ev": "UserPromptSubmit", "sid": f"s{i}"})
+    time.sleep(0.1)
+    hub.ingest({"ev": "UserPromptSubmit", "sid": "late"})
+    assert len(hub.hook_seen) < 10

@@ -277,6 +277,7 @@ function connect(){
   es.addEventListener("snap",e=>{const d=JSON.parse(e.data);OFF=d.now-Date.now()/1000;CFG=d.cfg;if(WIN)CFG.window=WIN;
     for(const sid of [...S.keys()])drop(sid);for(const s of d.sessions)sync(s);refresh()});
   es.addEventListener("session",e=>{const d=JSON.parse(e.data);OFF=d.now-Date.now()/1000;sync(d.session);refresh()});
+  es.addEventListener("config",e=>{const d=JSON.parse(e.data);if(d.cfg){Object.assign(CFG,d.cfg);refresh()}});
   es.addEventListener("gone",e=>{const d=JSON.parse(e.data);drop(d.sid)});
 }
 if(!SHEET){empty();connect();setInterval(refresh,1000);addEventListener("resize",refresh)}
