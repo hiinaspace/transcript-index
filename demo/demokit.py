@@ -18,7 +18,14 @@ import math
 import os
 import time
 
-from playwright.sync_api import sync_playwright
+CACHEDIR_TAG = "Signature: 8a477f597d28d172789f06886806bc55\n# Bulk frames; regenerable, not worth backing up.\n"
+
+
+def make_frame_dir(path):
+    """Create the (new) frame directory with a CACHEDIR.TAG so backups skip the bulk JPEGs."""
+    os.makedirs(path, exist_ok=False)
+    with open(os.path.join(path, "CACHEDIR.TAG"), "w") as f:
+        f.write(CACHEDIR_TAG)
 
 
 class Rec:
@@ -28,8 +35,16 @@ class Rec:
         self.events, self.frames = [], []
         self.mx, self.my = w / 2, h / 2
 
+    def _setup_context(self):
+        """Hook: runs on the new browser context before the page exists (routes go here)."""
+
+    def _setup_page(self):
+        """Hook: runs on the new page before the first navigation (listeners go here)."""
+
     def __enter__(self):
-        os.makedirs(self.out, exist_ok=False)
+        from playwright.sync_api import sync_playwright  # lazy: the pure helpers import without it
+
+        make_frame_dir(self.out)
         self.pw = sync_playwright().start()
         kw = {"args": ["--no-sandbox", "--headless=new", "--hide-scrollbars"]}
         if self.chrome:
@@ -37,7 +52,9 @@ class Rec:
         self.browser = self.pw.chromium.launch(**kw)
         self.ctx = self.browser.new_context(viewport={"width": self.w, "height": self.h},
                                             device_scale_factor=self.scale)
+        self._setup_context()
         self.page = self.ctx.new_page()
+        self._setup_page()
         self.page.goto(self.url)
         self.page.wait_for_timeout(self.wait * 1000)
         self.cdp = self.ctx.new_cdp_session(self.page)
@@ -50,13 +67,14 @@ class Rec:
         return self
 
     def __exit__(self, *exc):
+        self.stop_t = time.time()  # the recording ends here, whether or not the page repainted
         try:
             self.cdp.send("Page.stopScreencast")
             self.page.wait_for_timeout(300)
         finally:
             with open(os.path.join(self.out, "events.json"), "w") as f:
                 json.dump({"w": self.w, "h": self.h, "scale": self.scale, "frames": self.frames,
-                           "events": self.events}, f)
+                           "stop": self.stop_t, "events": self.events}, f)
             self.ctx.close()
             self.browser.close()
             self.pw.stop()
