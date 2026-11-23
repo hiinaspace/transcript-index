@@ -1661,3 +1661,39 @@ def test_tail_notices_a_restart_with_nothing_to_send(tmp_path):
     t.probed = 0.0  # the idle probe is due
     t.flush()
     assert len(n) == 2 and n[1]["ev"] == "UserPromptSubmit"
+
+
+def test_subagent_cwd_does_not_take_over_the_session():
+    m = Machine(Config())
+    m.apply({"ev": "UserPromptSubmit", "sid": "s1", "cwd": "/work/main-proj", "ts": 1.0}, now=1.0)
+    m.apply({"ev": "PreToolUse", "sid": "s1", "aid": "sub1", "cwd": "/work/other-tree", "tuid": "t", "tool": "Read", "ts": 2.0}, now=2.0)
+    assert m.sessions["s1"].cwd == "/work/main-proj"
+    m.apply({"ev": "PreToolUse", "sid": "s2", "aid": "sub1", "cwd": "/work/only-sub", "tuid": "t", "tool": "Read", "ts": 2.0}, now=2.0)
+    assert m.sessions["s2"].cwd == "/work/only-sub"  # fallback while the main cwd is unknown
+    m.apply({"ev": "UserPromptSubmit", "sid": "s2", "cwd": "/work/real", "ts": 3.0}, now=3.0)
+    assert m.sessions["s2"].cwd == "/work/real"
+
+
+def test_tail_seed_keeps_a_subagent_resumed_after_the_parent_saw_it_finish(tmp_path):
+    main = tmp_path / "proj" / "sess-tail-1.jsonl"
+    write_lines(main, [cc_user("go", 0), notification(5)])
+    sub_setup(tmp_path, [cc_user("task", 0), cc_asst([{"type": "text", "text": "x"}], 1, stop="end_turn"),
+                         cc_user("again", 30), cc_asst([cc_use("s9", "sleep 5")], 31, stop="tool_use")])
+    t, sent = mk_tailer(tmp_path)
+    t.tick(now=time.time())
+    assert states(sent).get(AID) == "tool"
+
+
+def test_tail_failed_handback_does_not_end_the_subagent(tmp_path):
+    live = sub_setup(tmp_path, [cc_user("task", 0), cc_asst([cc_use("s1", "ls")], 1, stop="tool_use"),
+                                cc_result("s1", 2)])
+    t, sent = mk_tailer(tmp_path)
+    t.tick(now=time.time())
+    hb = hand_back(4)
+    hb[1] = cc_result("hb1", 5, err=True)
+    write_lines(live, [sub_rec(x) for x in hb], "a")
+    os.utime(live, None)
+    t.poll(time.time() + 5)
+    t.flush()
+    assert "SubagentStop" not in [e["ev"] for e in sent]
+    assert states(sent)[AID] != "ended"

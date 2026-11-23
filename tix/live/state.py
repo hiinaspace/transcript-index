@@ -343,8 +343,8 @@ class Machine:
             s = self.sessions[sid] = Session(sid=sid, created=t, last_ts=t)
         s.last_ts = max(s.last_ts, t)
         s.src = "tail" if e.get("src") == "tail" else "hook"
-        if e.get("cwd"):
-            s.cwd = e["cwd"]
+        if e.get("cwd") and (e.get("aid") in (None, "", MAIN) or not s.cwd):
+            s.cwd = e["cwd"]  # a subagent in another worktree must not rename the session
         if e.get("host"):
             hook_ev = e.get("src") != "tail"
             if not s.host or (hook_ev and s.host_src == "tail"):

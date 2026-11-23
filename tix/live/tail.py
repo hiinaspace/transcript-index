@@ -244,8 +244,10 @@ class Mapper:
                 tuid = b.get("tool_use_id") if isinstance(b.get("tool_use_id"), str) else None
                 self._ev(out, "PostToolUseFailure" if b.get("is_error") is True else "PostToolUse",
                          ts, tuid=tuid)
-                if is_sub and tuid in f.terminal:  # the hand-back went through: this run is over
+                if is_sub and tuid in f.terminal:
                     f.terminal.discard(tuid)
+                    if b.get("is_error") is True:
+                        continue  # the hand-back failed: the run goes on (retry or more work)
                     f.last_stop = True
                     f.started = False
                     self._ev(out, "SubagentStop", ts)
@@ -459,7 +461,7 @@ class Tailer:
         f.ended_ts = done_at or 0.0
         self._consume(f, out, drop_first=f.off > 0)
         self._quiet(f, out, time.time() if now is None else now)
-        if f.kind == "sub" and (f.last_stop or done_at):
+        if f.kind == "sub" and (f.last_stop or f.ended_ts):  # ended_ts is cleared by a resumed run
             out = []  # a finished subagent is not worth a lane
             f.started = False
         self.queue.extend(out)
