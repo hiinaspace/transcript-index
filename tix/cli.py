@@ -779,6 +779,10 @@ def main(argv=None):
     s.add_argument("query")
     s.set_defaults(f=cmd_sql)
 
+    from .live import cli as live_cli
+
+    live_cli.add(sub.add_parser("live", help="live agent-state view from hooks (tix/live/)"))
+
     a = p.parse_args(argv)
     a.f(a)
 

@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>tix live</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#14161b;--card:#1b1e25;--card2:#171a20;--ink:#e6e8ee;--ink2:#a4abb9;--mute:#6f7788;--grid:#2a2e38;
+--inference:#4f9dff;--tool:#ff9f43;--subagent:#b48cff;--wait_s:#ff5c8a;--idle:#4a5160;--done:#34c9a6;--hot:#ff6a3d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.4 system-ui,sans-serif}
+header{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--grid);padding:10px 16px;display:flex;gap:22px;align-items:center;flex-wrap:wrap}
+h1{font-size:15px;margin:0;font-weight:600}
+.legend{display:flex;gap:14px;color:var(--ink2);font-size:12px;flex-wrap:wrap}
+.legend i{display:inline-block;width:11px;height:9px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.conn{margin-left:auto;color:var(--mute);font-size:12px;display:flex;align-items:center;gap:6px}
+.conn b{width:8px;height:8px;border-radius:50%;background:#c0453f;display:inline-block}
+.conn.ok b{background:var(--done)}
+#cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(640px,1fr));gap:14px;padding:14px 16px 40px;align-items:start}
+.card{background:var(--card);border:1px solid var(--grid);border-radius:10px;overflow:hidden}
+.card.need{border-color:var(--wait_s);box-shadow:0 0 0 1px #ff5c8a55}
+.card h2{margin:0;padding:9px 14px;font-size:14px;font-weight:600;display:flex;gap:10px;align-items:baseline;border-bottom:1px solid var(--grid);white-space:nowrap}
+.card h2 .sid{color:var(--mute);font-weight:400;font-size:11px;font-family:ui-monospace,monospace}
+.card h2 .src{color:var(--mute);font-weight:400;font-size:11px;border:1px solid var(--grid);border-radius:8px;padding:0 6px;cursor:help}
+.card h2 .age{margin-left:auto;color:var(--mute);font-weight:400;font-size:11px}
+.cols,.lane{display:grid;grid-template-columns:120px 200px minmax(120px,1fr) 92px;column-gap:12px;align-items:center;padding:0 14px}
+.cols{height:22px;color:var(--mute);font-size:11px;background:var(--card2);border-bottom:1px solid var(--grid)}
+.cols .axis{display:flex;justify-content:space-between}
+.cols .sh{text-align:right}
+.lane{height:84px;border-bottom:1px solid #22262e;position:relative}
+.lane:last-child{border-bottom:0}
+.lane.sub{background:var(--card2)}
+.lane.sub::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--subagent)}
+.lane.gone{opacity:.55}
+.mascot{width:120px;height:76px;display:block}
+.who{font-size:12px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.who b{color:var(--ink);font-weight:600}
+.who .arrow{color:var(--subagent)}
+.row2{display:flex;gap:8px;align-items:baseline;margin:3px 0 2px;white-space:nowrap}
+.chip{font-size:10.5px;font-weight:700;letter-spacing:.04em;padding:1px 7px;border-radius:9px;color:#101217;white-space:nowrap}
+.chip.inference{background:var(--inference)}
+.chip.tool{background:var(--tool)}
+.chip.long_tool{background:var(--tool);box-shadow:0 0 0 2px #ff9f4355}
+.chip.very_long_tool{background:var(--hot);box-shadow:0 0 0 2px #ff6a3d66;animation:pulse 1.2s infinite}
+.chip.waiting_on_s{background:var(--wait_s)}
+.chip.idle{background:var(--idle);color:var(--ink2)}
+.chip.ended{background:var(--done)}
+.el{font:600 15px/1 ui-monospace,monospace;font-variant-numeric:tabular-nums}
+.detail{font-size:11.5px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.detail code{font-family:ui-monospace,monospace;color:var(--ink)}
+canvas.strip{width:100%;height:26px;display:block;border-radius:3px;background:#0f1115}
+.share{font-size:11px;color:var(--ink2);text-align:right;line-height:1.25}
+.share .bar{display:flex;height:6px;border-radius:3px;overflow:hidden;background:#0f1115;margin:3px 0 2px}
+.share .bar i{display:block;height:100%}
+.empty{padding:50px 16px;color:var(--mute);text-align:center;grid-column:1/-1;line-height:1.7}
+.empty code{background:#0f1115;padding:1px 6px;border-radius:4px;color:var(--ink2)}
+/* contact sheet */
+#sheet{display:none;padding:16px;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+body.sheet #sheet{display:grid}
+body.sheet #cards{display:none}
+.tile{background:var(--card);border:1px solid var(--grid);border-radius:10px;padding:8px;text-align:center}
+.tile canvas{width:100%;aspect-ratio:120/76;display:block}
+.tile .cap{font-size:12px;color:var(--ink2);margin-top:2px}
+.tile .cap b{color:var(--ink)}
+#sheet h3{grid-column:1/-1;margin:6px 2px 0;font-size:12px;font-weight:600;color:var(--mute)}
+#err{position:fixed;left:0;right:0;bottom:0;background:#5a1d1d;color:#fff;font:12px monospace;padding:6px 10px;display:none;white-space:pre-wrap;z-index:99}
+@keyframes pulse{50%{box-shadow:0 0 0 5px #ff6a3d00}}
+@media (prefers-reduced-motion:reduce){.chip.very_long_tool{animation:none}}
+</style></head><body>
+<header>
+ <h1>tix live</h1>
+ <div class="legend">
+  <span><i style="background:var(--inference)"></i>inference</span>
+  <span><i style="background:var(--tool)"></i>tool</span>
+  <span><i style="background:repeating-linear-gradient(135deg,var(--tool) 0 3px,#8a5416 3px 6px)"></i>long tool</span>
+  <span><i style="background:var(--wait_s)"></i>waiting on S</span>
+  <span><i style="background:var(--idle)"></i>idle</span>
+  <span><i style="background:#e9edf3;box-shadow:inset 0 -3px 0 #ffd95a"></i>context</span>
+  <span id="thr"></span>
+ </div>
+ <div class="conn" id="conn"><b></b><span>connecting</span></div>
+</header>
+<div id="cards"></div>
+<div id="sheet"></div>
+<div id="err"></div>
+<script src="/web/mascot.js"></script>
+<script>
+"use strict";
+const $=s=>document.querySelector(s);
+const REDUCED=matchMedia("(prefers-reduced-motion: reduce)").matches;
+const H=new URLSearchParams(location.hash.slice(1));
+const WIN=H.has("win")?parseFloat(H.get("win")):null;
+const SHEET=H.has("sheet"), FIXT=H.has("t")?parseFloat(H.get("t")):null;
+window.onerror=(m,u,l)=>{const e=$("#err");e.style.display="block";e.textContent+=m+" @"+l+"\n"};
+
+/* ---------- palette: same as tix/gantt.py ---------- */
+const COL={inference:"#4f9dff",tool:"#ff9f43",wait:"#ff5c8a",idle:"#4a5160"};
+const LABEL={inference:"INFERENCE",tool:"TOOL",long_tool:"LONG TOOL",very_long_tool:"VERY LONG TOOL",waiting_on_s:"WAITING ON S",idle:"IDLE",ended:"DONE"};
+const MASC={inference:"thinking",tool:"typing",long_tool:"spinning",very_long_tool:"silly",waiting_on_s:"tapping the glass",idle:"asleep",ended:"done"};
+const DIZZY=.35; // long_tool: plain spin until this share of the way to very_long_tool, then the fast spiral-eyes spin
+
+/* ---------- state model ---------- */
+let CFG={long_tool:60,very_long_tool:600,idle_after:90,window:1800},OFF=0;
+const S=new Map(); // sid -> {data, el, lanes: Map aid -> refs}
+const nowS=()=>Date.now()/1000+OFF;
+function shown(a,now){
+  if(a.state==="tool"&&a.tool){const el=now-a.tool.started;return el>=CFG.very_long_tool?"very_long_tool":el>=CFG.long_tool?"long_tool":"tool"}
+  if(a.state==="wait"&&a.wait==="stop"&&now-a.since>=CFG.idle_after)return "idle";
+  if(a.state==="wait")return "waiting_on_s";
+  return a.state;
+}
+function fmt(sec){sec=Math.max(0,sec);if(sec<60)return sec.toFixed(sec<10?1:0)+"s";
+  const m=Math.floor(sec/60),s=Math.floor(sec%60);if(m<60)return m+"m "+String(s).padStart(2,"0")+"s";
+  return Math.floor(m/60)+"h "+String(m%60).padStart(2,"0")+"m"}
+function tok(n){return n<1000?String(n):n<1e6?Math.round(n/1000)+"k":(n/1e6).toFixed(n%1e6?1:0).replace(/\.0$/,"")+"M"}
+function ctxText(c){return c?tok(c.n)+" of "+tok(c.limit)+" ("+Math.round(Math.min(1,c.n/c.limit)*100)+"%)":""}
+/* The mascot only: a tool pose is kept at least TOOL_HOLD ms, and a short gap of thinking between
+   two tools (under TOOL_GRACE ms) stays typing, so rapid tool/inference alternation reads as steady
+   work instead of strobing. The chip, timer and strip keep the true state. */
+const TOOL_HOLD=600, TOOL_GRACE=450;
+function posed(l,raw,ms){
+  const h=l.hold||(l.hold={pose:raw,since:ms,leave:0});
+  if(raw==="tool"){h.leave=0;if(h.pose!=="tool"){h.pose="tool";h.since=ms}return "tool"}
+  if(h.pose==="tool"&&raw==="inference"){
+    if(!h.leave)h.leave=ms;
+    if(ms<h.since+TOOL_HOLD||ms<h.leave+TOOL_GRACE)return "tool";
+  }
+  h.pose=raw;h.since=ms;h.leave=0;return raw;
+}
+const SWEEP_MS=1500;
+function intervals(a,now){ // server closed intervals + own open one, so it grows between messages
+  const out=[];for(const iv of a.iv){if(iv[1]<a.since-.001)out.push([iv[0],iv[1],Math.min(iv[2],a.since)])}
+  if(a.state!=="ended"){
+    if(a.state==="wait"&&a.wait==="stop"&&now-a.since>CFG.idle_after){const m=a.since+CFG.idle_after;out.push(["wait",a.since,m],["idle",m,now])}
+    else out.push([a.state,a.since,now]);
+  }
+  return out.filter(v=>v[2]>now-CFG.window).map(v=>[v[0],Math.max(v[1],now-CFG.window),v[2]]);
+}
+function share(ivs){let i=0,t=0;for(const [s,a,b] of ivs){if(s==="inference")i+=b-a;else if(s==="tool")t+=b-a}return {i,t}}
+
+/* ---------- DOM ---------- */
+function laneEl(a){
+  const d=document.createElement("div");d.className="lane"+(a.main?"":" sub");
+  d.innerHTML=`<canvas class="mascot"></canvas>
+  <div class="txt"><div class="who"></div><div class="row2"><span class="chip"></span><span class="el"></span></div><div class="detail"></div></div>
+  <canvas class="strip"></canvas>
+  <div class="share"><div class="bar"><i style="background:${COL.inference}"></i><i style="background:${COL.tool}"></i></div><span class="pct"></span></div>`;
+  const r={el:d,mascot:d.querySelector(".mascot"),who:d.querySelector(".who"),chip:d.querySelector(".chip"),el2:d.querySelector(".el"),
+    detail:d.querySelector(".detail"),strip:d.querySelector(".strip"),b1:d.querySelectorAll(".bar i")[0],b2:d.querySelectorAll(".bar i")[1],pct:d.querySelector(".pct"),state:"idle"};
+  mkMascot(r.mascot);return r;
+}
+function cardEl(sd){
+  const c=document.createElement("div");c.className="card";
+  c.innerHTML=`<h2><span class="label"></span><span class="sid"></span><span class="src" hidden title="Inferred from transcript files (tix live tail), not hooks. A tool starts when its record was written; permission prompts are not visible, so they show as a running tool.">transcript</span><span class="age"></span></h2>
+  <div class="cols"><span></span><span>agent</span><span class="axis"><span class="a0"></span><span class="a1"></span><span class="a2"></span><span>now</span></span><span class="sh">inference / tool</span></div><div class="lanes"></div>`;
+  return {el:c,lanes:new Map(),label:c.querySelector(".label"),sid:c.querySelector(".sid"),age:c.querySelector(".age"),src:c.querySelector(".src"),box:c.querySelector(".lanes")};
+}
+function sync(sd){
+  let c=S.get(sd.sid);
+  if(!c){c=cardEl(sd);c.data=sd;S.set(sd.sid,c);$("#cards").appendChild(c.el)}
+  c.data=sd;
+  const seen=new Set();
+  for(const a of sd.agents){seen.add(a.aid);let l=c.lanes.get(a.aid);
+    if(!l){l=laneEl(a);c.lanes.set(a.aid,l);c.box.appendChild(l.el)}
+    l.a=a}
+  for(const [aid,l] of c.lanes)if(!seen.has(aid)){l.el.remove();c.lanes.delete(aid)}
+  // keep DOM order = server order (main first)
+  for(const a of sd.agents)c.box.appendChild(c.lanes.get(a.aid).el);
+  empty();
+}
+function drop(sid){const c=S.get(sid);if(c){c.el.remove();S.delete(sid)}empty()}
+function empty(){
+  let e=$("#cards .empty");
+  if(S.size===0){if(!e){e=document.createElement("div");e.className="empty";
+    e.innerHTML="No live sessions yet.<br>Start one with the hooks fragment: <code>claude --settings &lt;(uv run tix live settings)</code> (see README), or run <code>tix live replay tests/live_sample.jsonl</code>.";$("#cards").appendChild(e)}}
+  else if(e)e.remove();
+}
+function paintStrip(cv,ivs,now,ag){
+  const dpr=Math.max(2,Math.ceil(devicePixelRatio||1)),w=cv.clientWidth,h=26;
+  if(!w)return;
+  if(cv.width!==w*dpr||cv.height!==h*dpr){cv.width=w*dpr;cv.height=h*dpr}
+  const g=cv.getContext("2d");g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,w,h);
+  const lo=now-CFG.window,X=t=>(t-lo)/CFG.window*w;
+  for(const [s,a,b] of ivs){
+    const x0=X(a),x1=Math.max(X(b),x0+.8),c=s==="wait"?COL.wait:COL[s];if(!c)continue;
+    g.fillStyle=c;g.fillRect(x0,3,x1-x0,h-6);
+  }
+  // hatch only where an individual call was past the long threshold (server spans for closed calls,
+  // plus open calls extended to now), drawn over tool time only
+  const spans=(ag.long||[]).map(v=>[v[0],v[1]]);
+  for(const st of (ag.opened||[]))if(st+CFG.long_tool<now)spans.push([st+CFG.long_tool,now]);
+  spans.sort((p,q)=>p[0]-q[0]);const merged=[];
+  for(const sp of spans){const l=merged[merged.length-1];if(l&&sp[0]<=l[1])l[1]=Math.max(l[1],sp[1]);else merged.push([sp[0],sp[1]])}
+  for(const [s,a0,b0] of ivs){if(s!=="tool")continue;
+    for(const [h0,h1] of merged){const u0=Math.max(a0,h0,lo),u1=Math.min(b0,h1);if(u1<=u0)continue;
+      const x0=X(u0),x1=Math.max(X(u1),x0+.8);g.save();g.beginPath();g.rect(x0,3,x1-x0,h-6);g.clip();g.strokeStyle="#00000066";g.lineWidth=2;
+      for(let x=x0-h;x<x1+h;x+=6){g.beginPath();g.moveTo(x,h-3);g.lineTo(x+h-6,3);g.stroke()}g.restore()}}
+  g.fillStyle="#2a2e38";for(const k of [0,1/3,2/3])g.fillRect(Math.round(k*w),0,1,3),g.fillRect(Math.round(k*w),h-3,1,3);
+  g.fillStyle="#e6e8ee";g.fillRect(w-1.5,0,1.5,h);
+}
+function refresh(){
+  const now=nowS();let need=0;
+  for(const [sid,c] of S){
+    c.label.textContent=c.data.label;c.sid.textContent=c.data.short;
+    c.age.textContent="active "+fmt(now-c.data.created);c.src.hidden=c.data.src!=="tail";
+    let hasNeed=false;
+    for(const [aid,l] of c.lanes){
+      const a=l.a,st=shown(a,now);l.state=st;if(st==="waiting_on_s")hasNeed=true;
+      l.f=st==="long_tool"&&a.tool?Math.min(1,(now-a.tool.started-CFG.long_tool)/Math.max(1,CFG.very_long_tool-CFG.long_tool)):0;
+      const cx=a.ctx,lvl=cx?lvlOf(Math.min(1,cx.n/cx.limit)):0;
+      if(l.lvl!==undefined&&cx&&cx.reset>0&&l.reset!==cx.reset&&now-cx.reset<10&&l.lvl>0)l.sweep={t0:performance.now(),from:l.lvl};
+      l.lvl=lvl;l.reset=cx?cx.reset:0;
+      const tip=ctxText(cx);if(l.tip!==tip){l.tip=tip;if(tip)l.mascot.title="context "+tip;else l.mascot.removeAttribute("title")}
+      const nm=a.main?"<b>main</b>":`<span class="arrow">&#8627;</span> <b>${esc(a.type||"subagent")}</b> <span style="color:var(--mute)">${esc(a.aid.replace(/^agent-/,"").slice(0,8))}</span>`;
+      l.who.innerHTML=nm;
+      l.chip.className="chip "+st;l.chip.textContent=LABEL[st];
+      const since=(a.state==="tool"&&a.tool)?a.tool.started:a.since;
+      l.el2.textContent=a.state==="ended"?"":fmt(now-since);
+      let d="";
+      if(st==="tool"||st==="long_tool"||st==="very_long_tool"){d=`<code>${esc(a.tool.name)}</code>`+(a.tool.detail?` <code>${esc(a.tool.detail)}</code>`:"")+(a.tool.n>1?` +${a.tool.n-1} parallel`:"")}
+      else if(st==="inference")d="waiting on the model";
+      else if(st==="waiting_on_s")d=a.wait==="permission"?"needs your permission":a.wait==="notification"?"asking you a question":"turn finished, your move";
+      else if(st==="idle")d="asleep (nothing for "+fmt(now-a.since)+")";
+      else d="finished";
+      l.detail.innerHTML=d;
+      l.el.classList.toggle("gone",a.state==="ended");
+      const ivs=intervals(a,now);paintStrip(l.strip,ivs,now,a);
+      const sh=share(ivs),tot=sh.i+sh.t;
+      l.b1.style.width=tot?(sh.i/tot*100)+"%":"0";l.b2.style.width=tot?(sh.t/tot*100)+"%":"0";
+      l.pct.textContent=tot?Math.round(sh.i/tot*100)+" / "+Math.round(sh.t/tot*100)+"%":"no activity";
+    }
+    c.el.classList.toggle("need",hasNeed);if(hasNeed)need++;
+  }
+  const wl=CFG.window,al=x=>wl>=120?Math.round(x/60)+" min":Math.round(x)+" s";
+  for(const c of S.values()){const q=c.el.querySelectorAll(".axis span");q[0].textContent="-"+al(wl);q[1].textContent="-"+al(wl*2/3);q[2].textContent="-"+al(wl/3)}
+  document.title=(need?"("+need+") ":"")+"tix live";
+  $("#thr").textContent=`spins after ${CFG.long_tool}s, silly after ${CFG.very_long_tool}s`;
+}
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
+
+/* animation loop: mascots only */
+let last=0;
+function frame(ts){
+  if(!document.hidden&&ts-last>(REDUCED||FIXT!=null?500:32)){
+    last=ts;
+    if(SHEET)for(const t of TILES)drawMascot(t.cv,t.st,ts,t.o);
+    else for(const c of S.values())for(const l of c.lanes.values()){
+      let sweep=null;
+      if(l.sweep){const p=(ts-l.sweep.t0)/SWEEP_MS;if(p>=1||REDUCED)l.sweep=null;else sweep={from:l.sweep.from,p}}
+      drawMascot(l.mascot,posed(l,l.state,ts),ts,{f:l.f,lvl:l.lvl,sweep});
+    }
+  }
+  requestAnimationFrame(frame);
+}
+
+/* ---------- contact sheet ---------- */
+const TILES=[];
+if(SHEET){
+  document.body.classList.add("sheet");$("#conn").style.display="none";
+  const add=(st,cap,o,chip)=>{
+    const d=document.createElement("div");d.className="tile";
+    d.innerHTML=`<canvas></canvas><div class="cap"><span class="chip ${chip||st}">${LABEL[chip||st]}</span><br><b>${cap}</b></div>`;
+    const cv=d.querySelector("canvas");mkMascot(cv,3);TILES.push({cv,st,o});$("#sheet").appendChild(d);
+  };
+  for(const st of Object.keys(LABEL)){
+    if(st==="long_tool"){add(st,"spinning",{f:.1});add(st,"dizzy spin",{f:.7})}
+    else add(st,MASC[st],{});
+  }
+  const h=document.createElement("h3");h.textContent="context clutter: share of the window";$("#sheet").appendChild(h);
+  for(let n=0;n<=5;n++)add("inference",["empty","2%+","20%+","40%+","60%+","80%+"][n],{lvl:n},"inference");
+  add("inference","compaction sweep",{lvl:1,sweep:{from:5,p:.45}},"inference");
+  add("tool","typing, desk at level 4",{lvl:4},"tool");
+}
+
+/* ---------- live feed ---------- */
+function connect(){
+  const es=new EventSource("/events"),cn=$("#conn");
+  const ok=v=>{cn.classList.toggle("ok",v);cn.lastChild.textContent=v?"live":"reconnecting"};
+  es.onopen=()=>ok(true);es.onerror=()=>ok(false);
+  es.addEventListener("snap",e=>{const d=JSON.parse(e.data);OFF=d.now-Date.now()/1000;CFG=d.cfg;if(WIN)CFG.window=WIN;
+    for(const sid of [...S.keys()])drop(sid);for(const s of d.sessions)sync(s);refresh()});
+  es.addEventListener("session",e=>{const d=JSON.parse(e.data);OFF=d.now-Date.now()/1000;sync(d.session);refresh()});
+  es.addEventListener("config",e=>{const d=JSON.parse(e.data);if(d.cfg){Object.assign(CFG,d.cfg);refresh()}});
+  es.addEventListener("gone",e=>{const d=JSON.parse(e.data);drop(d.sid)});
+}
+if(!SHEET){empty();connect();setInterval(refresh,1000);addEventListener("resize",refresh)}
+requestAnimationFrame(frame);
+</script></body></html>

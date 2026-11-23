@@ -156,6 +156,142 @@ Tests: `cd dual && npm test` (argument parsing); `tests/test_dual.py` is the pty
 ip refuses a non-loopback `--url`/`IP_URL`, never follows redirects, and prints seat-provided text with
 terminal control characters made visible.
 
+## Live view (`tix live`)
+
+A prototype "what are my agents doing right now" page fed by Claude Code hooks: per session and per
+subagent, whether it is in inference, in a tool (which, how long), waiting on S, or idle, with a
+30-minute strip per agent and a mascot: thinking, typing at a laptop while a tool runs, spinning on its chair once a tool passes the long threshold (a dizzier spin later, silly at the very-long one). Desk clutter around it (sticky notes, paper stacks, a whiteboard, teetering piles) shows how full the context window is, in five steps from 2%, 20%, 40%, 60% and 80%; a sharp drop (compaction) sweeps the desk clear. The tooltip on the mascot has the number. On the page only, a tool pose is held at least 0.6 s so quick tool/thinking alternation does not strobe; the chip and strip stay exact.
+Stdlib only; nothing is written to disk unless `--record`. The daemon binds loopback by default and has no auth.
+
+```
+uv run tix live daemon                       # http://127.0.0.1:8766/  (--long-tool 60 --very-long-tool 600)
+uv run tix live replay tests/live_sample.jsonl --speed 1   # synthetic demo; pair with a short-threshold daemon:
+uv run tix live daemon --long-tool 8 --very-long-tool 25 --idle-after 20
+# --context-limit TOKENS forces one window size; default is 200k, 1M for ids with [1m] or -1m, or once a count passes 200k
+# page options (URL hash): #win=100 strip window in seconds, #sheet contact sheet of all mascot poses, #sheet&t=1.2 frozen at t
+```
+
+Enable for one session only (opt-in; no settings file is edited):
+
+```
+uv run tix live settings > /tmp/live-hooks.json     # fragment with this checkout's absolute hook path
+claude --settings /tmp/live-hooks.json
+```
+
+The fragment runs the hook with the Python that generated it (`sys.executable`, shell-quoted), so regenerate it if you move the checkout or its venv. Remove it by exiting that session (or just not passing `--settings`); delete the fragment if you like.
+`tix/live/hooks.example.json` is the same fragment with a placeholder path.
+The forwarder (`tix/live/hook.py`, run as plain `python3`) sends a reduced event (event name, session and
+agent ids, tool name and id, cwd, notification type, a Bash command label, duration) to the daemon with a
+0.3 s timeout and always exits 0 with no output. `TIX_LIVE_URL` may be http or https (TLS is used for https); any other scheme sends nothing. Prompts, tool inputs and outputs, and assistant text are never
+sent. On Stop, SubagentStop and PostToolUse only, the forwarder also reads the last 256 KB of the transcript (the subagent's own transcript for subagent events, none if the payload has none) and sends two things from the newest assistant record: the sum of input, cache-read and cache-creation tokens, and the model id if it is a plain id-shaped string. No transcript text leaves it. The Bash label is the program's basename (leading `NAME=value` words and `env` skipped), plus the next word only for git, uv, cargo, npm, pnpm, kubectl, docker, nix, systemctl, gh and tix; an unparsable command is `?`, and nothing else from the command line leaves the forwarder. Hook events used: SessionStart, UserPromptSubmit, PreToolUse,
+PostToolUse, PostToolUseFailure, PostToolBatch, PermissionRequest, PermissionDenied, Notification,
+SubagentStart, SubagentStop, Stop, StopFailure, SessionEnd.
+
+LAN viewing: `--host 198.51.100.7` (a specific address) or `--host 0.0.0.0` is allowed, and the Host check then also
+accepts that literal address (any IP literal for a wildcard bind) plus each `--allow-host NAME`; other Host names are
+still refused (DNS-rebinding guard). A non-loopback bind exposes session ids, cwd basenames and tool labels to that
+network, unauthenticated, and lets anyone there post events. Use it on a trusted LAN only.
+
+### Isometric scene: rooms, machines and a simulated mode
+
+`/iso` is one scene page beside the flat page (which is unchanged), with a two-state switch.
+"rooms" (default) shows project rooms with desks and mascots, plus a machine room; an agent's use of a
+box is a cable arcing overhead from its desk to the box. "machines" shows each box as a station; the
+mascot sits at its home box and work sent elsewhere shows as a ghost with a crate. The switch, or the
+`1`/`2` keys, changes layout in place (same event stream, cross-fade, each layout keeps its own view);
+the choice is kept in the URL hash and localStorage. `/iso/a` and `/iso/b` still open rooms and
+machines directly. Solid cable = running, dashed amber with an hourglass = waiting past the long-tool
+threshold, grey = queued behind another job on the same GPU, red dotted = box not answering.
+
+Zoom and pan: wheel zooms about the cursor (ctrl+wheel too), drag on empty floor pans, double-click or
+click a room title or box label zooms to fit it, `+`/`-` zoom, `0` or the fit button shows everything.
+Zoomed in shows more detail (full titles, project lists, numbers); far out hides the smallest labels.
+
+With `--vault`, sessions whose project label equals the vault directory's name, or whose cwd is
+inside it, go to a built-in "control room" (mission-control look, next to the machine room), unless a
+room file lists that project explicitly.
+
+```sh
+# simulated, about 3 minutes at 1x, deterministic (seeded); then open http://127.0.0.1:8791/iso
+uv run tix live daemon --port 8791 &
+uv run tix live sim --port 8791 [--site FILE] [--scenario default] [--speed 4] [--loop] [--seed 7]
+
+# real sessions
+export TIX_LIVE_SITE=site.json            # hooks and tail derive the box id from it (optional TIX_LIVE_HOST names this machine)
+uv run tix live daemon --site site.json --vault ~/org --prometheus http://prom.example:9090 [--prom-interval 10]
+uv run tix live tail --site site.json     # or install the hooks as before
+```
+
+Without `--site` the scene still works: each unknown `host` gets a generic box. Without
+`--prometheus` boxes show no load. `--prometheus` needs `--site`. `--vault` (as for `tix serve`) maps
+a session's project label to a room via `tix/rooms.py`; unmapped projects go to "lobby" (vault sessions to the control room).
+
+Site file (never commit a real one; `examples/site.example.json` is invented):
+
+```json
+{"boxes": [{"id": "gpu-box", "label": "GPU desktop", "kind": "gpu",
+            "parent": null, "hosts": ["gpu-box.example"], "ssh": ["gpu-box", "gpu-*"],
+            "patterns": ["^cc-job\\b"],
+            "prom": {"selector": "instance=\"gpu-box.example:9100\"", "gpu_selector": "instance=\"gpu-box.example:9835\"",
+                     "queries": {"cpu": "...{sel}...", "pods": "..."}}}]}
+```
+
+`kind` is laptop, server, gpu, cluster or node (a node needs `parent`: a cluster). `ssh` are fnmatch
+aliases, `patterns` are regexes matched at the start of a command segment, `hosts` name the machine
+events come from. Default queries use node_exporter (`node_cpu_seconds_total`,
+`node_memory_MemAvailable_bytes`, `node_network_receive_bytes_total`, `up`) and `nvidia_smi_*`
+(`{sel}` and `{gsel}` stand for the selectors in `queries` overrides). A cluster's CPU is the average
+of its nodes unless a query is given; `pods` counts running job pods.
+
+How use is derived: the forwarders look at each Bash command, split it into segments, skip wrappers
+(`sudo`, `timeout`, `env`, `nohup`...), and match `ssh HOST`, `scp`/`rsync` `HOST:` operands, one level
+of `bash -c "..."`, and the site patterns. Only the box id and the `host` name leave the forwarder,
+never the command. A box is "in use" for the tool's duration and "waiting on" once past the long-tool
+threshold. It cannot see: work started in the background and polled later, a command that hides the
+host in a script or variable, use from a non-Bash tool, or what runs on a box outside an agent session.
+
+### Watching sessions that are already running (`tix live tail`)
+
+Hooks are read when a session starts, so a running session cannot be opted in. `tix live tail`
+follows transcript files instead and feeds the daemon the same reduced events (no hooks, no
+settings change):
+
+```
+uv run tix live tail [--url URL] [--root DIR ...] [--since MINUTES]   # default: last 30 min, ~/.claude/projects and ~/.codex/sessions
+```
+
+`--url` defaults to `TIX_LIVE_URL`, then loopback, so a tailer on one machine can feed a daemon on another.
+It follows Claude Code transcripts (including `<session>/subagents/**/agent-*.jsonl`, shown as that session's
+subagent lanes) and Codex rollouts. At start it reads the last 512 KB of each file modified within `--since`
+to establish state and context size (a subagent that has already finished is skipped), then follows appended
+lines: partial last lines wait for their newline, a truncated or replaced file starts over, a vanished one is dropped.
+Files active in the last five minutes are stat-ed every 0.5 s, older ones every 5 s, and the directory tree is
+scanned for new files every 15 s. If the daemon restarts, the tailer notices and resends current state.
+
+What maps: a user prompt is a prompt submit; an assistant `tool_use` block is a tool start (Bash gets the same
+label policy as the hooks, other tools just their name); a `tool_result` is a tool end (an error result is a
+failure); an assistant record that ends its turn is a stop; "[Request interrupted" is a stop too (a case the hooks
+miss); usage becomes the context numbers and model id (Codex also reports its window size). Cards from the tailer
+carry a small "transcript" marker.
+
+How a run ends: a finished subagent is marked done when (1) its own file ends with the result of its hand-back tool call (`SubagentHandback`, the real ending of nearly all finished subagents here), or (2) its parent's transcript reports it finished (a task-notification or task-status record, or a synchronous Agent call returning, naming the agent id), or (3) as a fallback, it sat in inference with no transcript growth for 3 minutes. The same quiet rule shows a main agent as idle rather than inference. A quiet tool or a quiet wait is believable and is left alone.
+
+What cannot be inferred: permission prompts and elicitation dialogs leave nothing in a transcript, so a session
+waiting on a permission shows as a tool running (a long one). A tool's start is when its assistant record was written
+and its end when the result record was written, so timings can be off by the model's write delay. Agents of the same
+session that were not active in the window are not shown. There is no session end event: a silent session disappears
+after the usual 30 minutes.
+
+If hooks and the tailer both report a session, hooks win: the daemon ignores tail events for a session that had a hook
+event in the last `--hook-grace` minutes (default 5). Privacy is as for the hooks: ids, the cwd, a tool name or command
+label, numbers and a model id leave the tailer; prompts, tool inputs and outputs and assistant text are read to decide
+what happened and are not put in any event (a test uses a sentinel string in each).
+
+Known gaps: no hook fires when you interrupt a turn (Stop is skipped), so an interrupted agent keeps showing
+inference or tool until its next event; there is no "permission granted" event, so a granted prompt keeps
+showing "waiting on S" until the tool finishes; Notification/PermissionRequest from a subagent are attributed
+to the main agent if the payload lacks `agent_id`.
+
 ## Sources
 
 | source | what | sessions as |
