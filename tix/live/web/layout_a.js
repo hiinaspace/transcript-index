@@ -218,7 +218,8 @@ function build(D,bx){
       for(const d of row){
         const sw=slotW(d),cx=x+(d.subs.length?98:sw/2);
         R.seats.set(d.main.key,{x:cx,y:baseY,sc:1,ag:d.main,room:p.room.slug,desk:d});
-        d.subs.slice(0,2).forEach((sa,i)=>R.seats.set(sa.key,{x:cx+168+i*136,y:baseY+12,sc:.8,ag:sa,room:p.room.slug,desk:d,sub:true}));
+        d.subs.forEach((sa,i)=>{const r=i>>1,c=i&1; // third and later subagents wrap into smaller rows under the first two
+          R.seats.set(sa.key,{x:cx+168+c*136,y:baseY+12+r*44,sc:r?.7:.8,ag:sa,room:p.room.slug,desk:d,sub:true})});
         x+=sw;
       }
     });

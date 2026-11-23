@@ -109,7 +109,7 @@ function boxes(){
     nodes:M.site.filter(n=>n.parent===b.id)}));
   const have=new Set(M.site.map(b=>b.id));
   const add=id=>{if(id&&!have.has(id)){have.add(id);top.push({id,label:id.replace(/^host:/,""),kind:"generic",generic:true,nodes:[]})}};
-  for(const s of M.sessions.values()){add(s.home||"host:"+(s.host||"unknown"));for(const a of s.agents)for(const u of a.boxes||[])add(u.box)}
+  for(const s of M.sessions.values()){add(station(s.home||"host:"+(s.host||"unknown")));for(const a of s.agents)for(const u of a.boxes||[])add(station(u.box))}
   top.forEach((b,i)=>b.color=BOXCOL[i%BOXCOL.length]);
   return top;
 }
@@ -121,15 +121,16 @@ function loadOf(id){
   return m;
 }
 /* every agent with what it is doing and which boxes it uses; per box, who runs and who queues */
+const station=id=>{const b=M.site.find(x=>x.id===id);return b&&b.parent?b.parent:id}; // a node is drawn inside its cluster's station
 function derive(){
   const now=nowS(),out=[];
   for(const s of M.sessions.values()){
-    const home=s.home||"host:"+(s.host||"unknown");
+    const home=station(s.home||"host:"+(s.host||"unknown"));
     for(const a of s.agents){
       const st=shown(a,now),cx=a.ctx,lvl=cx?lvlOf(Math.min(1,cx.n/cx.limit)):0;
       out.push({key:s.sid+"/"+a.aid,sid:s.sid,aid:a.aid,main:a.main,type:a.type,project:s.label,room:s.room||"lobby",
         host:s.host,home,state:st,since:(a.state==="tool"&&a.tool)?a.tool.started:a.since,lvl,reset:cx?cx.reset:0,created:s.created,
-        waitS:a.wait,uses:(a.boxes||[]).map(u=>({box:u.box,since:u.since,waiting:now-u.since>=M.cfg.long_tool,queued:false,stalled:false}))});
+        waitS:a.wait,uses:(a.boxes||[]).map(u=>({box:station(u.box),since:u.since,waiting:now-u.since>=M.cfg.long_tool,queued:false,stalled:false}))});
     }
   }
   const by={};
