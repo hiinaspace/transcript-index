@@ -88,6 +88,7 @@ class Store:
             t = self._turns[tid - 1]
             pr = t["request"]
             if (pr.get("wire") != request.get("wire") or pr.get("lane", "") != request.get("lane", "")
+                    or (pr.get("origin") or {}).get("role", "main") != (request.get("origin") or {}).get("role", "main")
                     or pr.get("system") != request.get("system") or not pr["messages"]):
                 continue
             n = common_prefix(pr["messages"], msgs)

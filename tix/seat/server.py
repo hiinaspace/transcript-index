@@ -23,7 +23,9 @@ Loopback only by default; Host must be a loopback name (DNS-rebinding guard, sam
 from __future__ import annotations
 
 import json
+import os
 import select
+import shlex
 import socket
 import sys
 import threading
@@ -65,15 +67,24 @@ def _decode_body(raw: bytes, encoding: str) -> bytes:
     if enc in ("", "identity"):
         return raw
     if enc == "gzip":
-        import gzip
-        return gzip.decompress(raw)
-    if enc == "zstd":
+        import zlib
+        d = zlib.decompressobj(wbits=31)
+        out = d.decompress(raw, MAX_BODY + 1)
+    elif enc == "zstd":
         from compression import zstd
-        return zstd.decompress(raw)
-    raise ValueError(f"unsupported Content-Encoding {enc}")
+        out = zstd.ZstdDecompressor().decompress(raw, MAX_BODY + 1)
+    else:
+        raise ValueError(f"unsupported Content-Encoding {enc}")
+    if len(out) > MAX_BODY:
+        raise TooLarge("decoded request body is too large")
+    return out
 
 
 class BadReply(ValueError):
+    pass
+
+
+class TooLarge(ValueError):
     pass
 
 
@@ -129,7 +140,7 @@ class Seat:
         self.model = model
         self.port = port
         self.answer_timeout = answer_timeout
-        self.config_dir = config_dir
+        self.config_dir = os.path.abspath(config_dir) if config_dir else ""
         self.allowed = allowed_hosts(bind, allow_hosts)
         self.log = log or (lambda m: print(m, file=sys.stderr, flush=True))
         self.stop = threading.Event()
@@ -159,7 +170,7 @@ class Seat:
         self.store.touch()
 
     def info(self) -> dict:
-        cmd = (f"PI_CODING_AGENT_DIR={self.config_dir} PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 "
+        cmd = (f"PI_CODING_AGENT_DIR={shlex.quote(self.config_dir)} PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 "
                f"PI_TELEMETRY=0 pi --provider seat --model {self.model}") if self.config_dir else ""
         return {"model": self.model, "port": self.port, "boot": self.boot, "config_dir": self.config_dir,
                 "pi_command": cmd, "upstream": self.upstream.info() if self.upstream else None,
@@ -266,7 +277,7 @@ def make_handler(seat: Seat):
                     since = int((qs.get("since") or ["-1"])[0])
                     wait = min(max(float((qs.get("wait") or ["0"])[0]), 0.0), 30.0)
                     v, turns = st.wait_version(since, wait)
-                    return self._json(200, {"version": v, "turns": turns})
+                    return self._json(200, {"version": v, "boot": seat.boot, "turns": turns})
                 if u.path.startswith("/api/turn/"):
                     t = st.get(int(u.path.rsplit("/", 1)[1]))
                     return self._json(200, t) if t else self._json(404, {"error": "no such turn"})
@@ -324,6 +335,11 @@ def make_handler(seat: Seat):
                     b = data.get("body")
                     if b is not None and (not isinstance(b, dict) or not isinstance(b.get("messages"), list)):
                         raise BadReply("body must be a chat-completions object with a messages list")
+                    if b is not None:
+                        try:
+                            upstream.view_of(b)
+                        except (AttributeError, TypeError, KeyError, ValueError):
+                            raise BadReply("body has a malformed message or tool call") from None
                     action = {"op": "send", "body": b}
                 elif op == "release":
                     action = {"op": "release", "reply": clean_reply(data["reply"]) if data.get("reply") is not None else None}
@@ -337,12 +353,17 @@ def make_handler(seat: Seat):
 
         # -- the model endpoint
         def _model_call(self, wire):
+            if not self._origin_ok():      # harness clients send no Origin; a web page always does
+                return
             raw = self._body(MAX_BODY)
             if raw is None:
                 return
             try:
                 raw = _decode_body(raw, self.headers.get("Content-Encoding", ""))
                 req = wire.parse_request(raw.decode("utf-8", "replace"), self.headers)
+            except TooLarge as e:
+                self.close_connection = True
+                return self._json(413, {"error": {"message": str(e), "type": "invalid_request_error"}})
             except (wire_openai_BadRequest, OSError, ValueError) as e:
                 return self._json(400, {"error": {"message": str(e), "type": "invalid_request_error"}})
             tid = st.add_turn(req, client=self.client_address[0])
@@ -361,13 +382,15 @@ def make_handler(seat: Seat):
             deadline = time.monotonic() + seat.answer_timeout
             last_ka = time.monotonic()
             created = int(time.time())
+            ka_sent = 0
 
             def tick():
-                nonlocal last_ka
+                nonlocal last_ka, ka_sent
                 if seat.stop.is_set() or time.monotonic() > deadline or self._client_gone():
                     raise passthrough.Abort
                 if streaming and time.monotonic() - last_ka > KEEPALIVE:
-                    self.wfile.write(wire.keepalive(model=seat.model, rid=rid, created=created))
+                    self.wfile.write(wire.keepalive(model=seat.model, rid=rid, created=created, n=ka_sent))
+                    ka_sent += 1
                     self.wfile.flush()
                     last_ka = time.monotonic()
 
@@ -382,7 +405,7 @@ def make_handler(seat: Seat):
                 elif seat.upstream:
                     try:
                         reply, source, model_reply = passthrough.run(
-                            seat, tid, tick, "free" if policy == "model" else None)
+                            seat, tid, tick, {"model": "free", "hold": "all"}.get(policy))
                     except passthrough.Abort:
                         st.abandon(tid)
                     else:
@@ -406,6 +429,7 @@ def make_handler(seat: Seat):
                 kw = dict(model=seat.model, rid=rid, created=created,
                           request_tokens=st.get(tid)["sizes"]["approx_tokens"], id_prefix=f"call_{tid}")
                 if streaming:
+                    kw["seq_start"] = ka_sent
                     for frame, pause in wire.encode_reply(reply, **kw):
                         self.wfile.write(frame)
                         self.wfile.flush()

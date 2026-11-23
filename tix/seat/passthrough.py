@@ -13,6 +13,7 @@ runs between waits; it keeps the harness connection alive and raises Abort when 
 from __future__ import annotations
 
 import queue
+import threading
 import time
 
 from . import upstream
@@ -37,21 +38,26 @@ def _error_reply(err: dict) -> dict:
 
 def _drain(st, tid, stream, tick):
     """Pump the stream into the turn's `partial` (at most about 10 times a second, and always
-    once it stalls) until it ends. Returns ("done"|"error", payload, stopped)."""
+    once it stalls) until it ends. Stop and `tick` are serviced on a wall-clock cadence, whether
+    or not chunks keep arriving. Returns ("done"|"error", payload, stopped)."""
     dirty = False
     last = 0.0
+    next_service = 0.0
     while True:
+        now = time.monotonic()
+        if now >= next_service:
+            next_service = now + 0.2
+            a = st.wait_action(tid, 0)
+            if a is not None and a.get("op") == "stop":
+                stream.cancel()
+                return "done", {**stream.snapshot(), "done": True}, True
+            tick()
         try:
             kind, payload = stream.q.get(timeout=0.2)
         except queue.Empty:
             if dirty:
                 st.update(tid, partial=stream.snapshot())
                 dirty, last = False, time.monotonic()
-            a = st.wait_action(tid, 0)
-            if a is not None and a.get("op") == "stop":
-                stream.cancel()
-                return "done", {**stream.snapshot(), "done": True}, True
-            tick()
             continue
         if kind == "chunk":
             dirty = True
@@ -67,7 +73,13 @@ def run(seat, tid: int, tick, mode: str | None = None):
     human, error. Raises Abort. `mode` overrides the break mode (side requests pass with "free")."""
     st, cfg = seat.store, seat.upstream
     req = st.get(tid)["request"]
-    model = cfg.resolve_model()
+    found: list[str] = []
+    t = threading.Thread(target=lambda: found.append(cfg.resolve_model()), daemon=True)
+    t.start()
+    while t.is_alive():                 # model discovery can be slow; keep the harness serviced meanwhile
+        t.join(0.2)
+        tick()
+    model = found[0] if found else "default"
     body, notes, toolmap = upstream.build_request(req, model)
     st.update(tid, upstream={"url": cfg.display(), "model": model, "body": body,
                              "view": upstream.view_of(body), "notes": notes, "sent": None, "toolmap": toolmap})
@@ -110,7 +122,7 @@ def run(seat, tid: int, tick, mode: str | None = None):
         if stopped:
             st.update_upstream(tid, stopped=True)
         cur, pattern = seat.mode()
-        if not upstream.should_hold_reply(mode or cur, pattern, mapped):
+        if not stopped and not upstream.should_hold_reply(mode or cur, pattern, mapped):
             return mapped, "model", None
         st.update(tid, phase="reply_hold", partial=None, model_reply=mapped)
         a = _wait(st, tid, tick)
