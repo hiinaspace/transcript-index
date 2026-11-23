@@ -13,7 +13,42 @@ import os
 import sys
 import zoneinfo
 
-from demokit import Rec
+from demokit import Rec as _Rec
+from playwright.sync_api import sync_playwright
+
+
+class Rec(_Rec):
+    """Rec that rewrites the viewer's owner wording on the fly (the page served is unchanged)."""
+
+    def __enter__(self):
+        # same as _Rec.__enter__, with a route installed before the first navigation
+        os.makedirs(self.out, exist_ok=False)
+        self.pw = sync_playwright().start()
+        kw = {"args": ["--no-sandbox", "--headless=new", "--hide-scrollbars"]}
+        if self.chrome:
+            kw["executable_path"] = self.chrome
+        self.browser = self.pw.chromium.launch(**kw)
+        self.ctx = self.browser.new_context(viewport={"width": self.w, "height": self.h},
+                                            device_scale_factor=self.scale)
+
+        def reword(route):
+            resp = route.fetch()
+            body = resp.text().replace(" on S", " on user").replace("S message", "user message")
+            route.fulfill(response=resp, body=body)
+
+        self.ctx.route("**/app.js", reword)
+        self.ctx.route(lambda u: u.rstrip("/").endswith(self.url.split("#")[0].rstrip("/")) or u.endswith("/index.html"), reword)
+        self.page = self.ctx.new_page()
+        self.page.goto(self.url)
+        self.page.wait_for_timeout(self.wait * 1000)
+        self.cdp = self.ctx.new_cdp_session(self.page)
+        self.cdp.on("Page.screencastFrame", self._frame)
+        self.cdp.send("Page.startScreencast", {"format": "jpeg", "quality": self.quality, "everyNthFrame": 1,
+                                               "maxWidth": self.w * self.scale, "maxHeight": self.h * self.scale})
+        self.page.mouse.move(self.mx, self.my)
+        self._log("cursor", x=self.mx, y=self.my)
+        self._log("camera", zoom=1, rect=None, cx=None, cy=None)
+        return self
 
 out, base = sys.argv[1], sys.argv[2].rstrip("/")
 chrome = sys.argv[3] if len(sys.argv) > 3 else None
@@ -206,7 +241,7 @@ with Rec(out, base + "/#range=all", chrome=chrome, wait=3.5) as r:
     r.hold(1.4)
     zoom_to(MONTH_C, MONTH_S, "ov", dur=1.8)    # out to a few weeks with the wheel
     r.hold(0.8)
-    r.click_el(page.locator("#presets button[data-r=all]"), pause=0.8)   # and the whole history
+    r.click_el(page.locator("#presets button[data-r=all]"), pause=1.8)   # and the whole history
     r.move(1100, 700, dur=0.9)
     r.hold(2.6)
     dump("end")
