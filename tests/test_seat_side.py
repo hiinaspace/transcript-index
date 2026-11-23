@@ -65,13 +65,19 @@ def test_a_user_turn_is_main_even_with_the_responses_lite_header():
     ({"subagent": "subagent:other"}, "other", "x-openai-subagent"),
     ({"source": "thread_title", "trigger": None}, "thread_title", "thread_source"),
     ({"source": "some_future_kind", "trigger": None}, "some_future_kind", "thread_source"),
-    ({"trigger": "background_job"}, "background_job", "turn_trigger"),
+    ({"trigger": "background_job", "tools": False}, "background_job", "turn_trigger"),
     ({"memgen": True}, "memgen", "x-openai-memgen-request"),
     ({"tm_extra": {"subagent_kind": "guardian"}}, "guardian", "x-openai-subagent"),
 ])
 def test_side_signals_and_the_kind_string_is_shown_as_sent(kw, kind, why):
     o = req([msg("user", "x")], **kw)["origin"]
     assert (o["role"], o["kind"], o["why"]) == ("side", kind, why)
+
+
+def test_codex_exec_turn_with_tools_is_main():
+    # `codex exec` marks the user's own turn with turn_trigger "exec"
+    o = req([msg("user", "x")], trigger="exec")["origin"]
+    assert o["role"] == "main" and o["has_tools"]
 
 
 def test_real_subagent_is_not_a_side_request_and_keeps_its_parent():

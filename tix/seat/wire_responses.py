@@ -134,7 +134,9 @@ def origin_of(body: dict, headers) -> dict:
         role, kind, why = "subagent", source, "thread_source"
     elif source not in ("", "user"):
         role, kind, why = "side", source, "thread_source"
-    elif trigger not in ("", "user"):
+    elif trigger not in ("", "user") and not has_tools:
+        # `codex exec` sends turn_trigger "exec" on the user's own turn, with tools; a trigger
+        # alone marks housekeeping only when the request carries no tools.
         role, kind, why = "side", trigger, "turn_trigger"
     elif _text(lower.get("x-openai-memgen-request")).lower() == "true":
         role, kind, why = "side", "memgen", "x-openai-memgen-request"
