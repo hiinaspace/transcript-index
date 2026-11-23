@@ -176,6 +176,9 @@ def test_ip_escapes_seat_text_and_survives_a_seat_restart(tmp_path):
         seat.boot = "restarted"
         with seat.store._cv:
             seat.store._turns.clear()
+            seat.store._alias.clear()
+            seat.store._last.clear()
+            seat.store._actions.clear()
         seat.store.add_turn(_req("second session prompt"))
         assert ip.wait("second session prompt", 20), ip.text()
         ip.send("again")
