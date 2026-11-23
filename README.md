@@ -30,6 +30,132 @@ uv run tix stats
 uv run tix sql "select ..."
 ```
 
+## Seat: be the model for a terminal agent harness (`tix seat`)
+
+A debugger-from-the-inside for coding-agent harnesses. The harness (first target: pi, the minimal
+terminal agent, `@mariozechner/pi-coding-agent`, tested with 0.73.1) is pointed at a fake model
+served by `tix`. Each time it calls "the model", the full request shows up on a web page (system
+prompt, tool definitions, message history, sampling params, sizes, and what is new since the last
+request). You write the reply, text and/or tool calls, and it streams back; the harness runs the
+tools and calls again. No LLM, no API key.
+
+```
+# once, anywhere outside this repo (third-party code; not vendored here):
+npm install @mariozechner/pi-coding-agent@0.73.1     # then use node_modules/.bin/pi
+
+uv run tix seat serve                  # page at http://127.0.0.1:8791/
+uv run tix seat pi-config              # writes an isolated config dir, prints the pi command
+# run the printed command in another terminal, in a scratch directory:
+#   PI_CODING_AGENT_DIR=/tmp/tix-seat-pi-<uid> PI_OFFLINE=1 ... pi --provider seat --model seat
+```
+
+`pi-config` writes only `models.json` and `settings.json` into its own directory (default a private
+dir under the system temp dir) and the command sets `PI_CODING_AGENT_DIR` to it, so `~/.pi` is never
+read or changed. Pi speaks OpenAI chat-completions to the fake model (`/v1/chat/completions`, SSE).
+
+**What leaves the machine: nothing.** The server binds to 127.0.0.1 and refuses other Host names and
+foreign Origins. The only credential is a dummy key, and the page shows it redacted. Pi is run with
+update checks and telemetry off (`PI_OFFLINE=1`).
+
+Things to try as the model:
+1. Answer with plain text, "done": pi prints it and waits for your next prompt.
+2. Call `read` on a file (the "read file" button): the next request carries the call and its result.
+3. Call `bash` with `ls`: compare the result block with what the terminal shows.
+4. Add two tool calls in one reply: pi runs both, the next request has two paired results.
+5. Switch a call to Raw JSON and break it (drop a brace) or call a tool name that does not exist: see what pi repairs, rejects or reports back.
+6. Send an empty reply, or pick "fail: HTTP 429" under Finish: watch pi's error handling.
+
+Scripted, no human (used by the tests): `uv run tix seat serve --script replies.json`, a JSON list of
+`{"text": ..., "tool_calls": [{"name": ..., "arguments": {...}}]}` answered in order. The loop test
+against real pi runs when `TIX_SEAT_PI=/path/to/pi` is set and is skipped otherwise.
+
+### Codex CLI as the harness
+
+Same page, same turn store, a second wire adapter (`tix/seat/wire_responses.py`, OpenAI Responses
+API, `POST /v1/responses`). Tested with `codex-cli 0.171.0`.
+
+```
+uv run tix seat serve
+uv run tix seat codex-config           # writes a CODEX_HOME with only the seat provider; prints:
+#   CODEX_HOME=<dir> SEAT_API_KEY=seat-dummy-key codex                       (interactive)
+#   CODEX_HOME=<dir> SEAT_API_KEY=seat-dummy-key codex exec --skip-git-repo-check "..." </dev/null
+```
+
+The config has no `auth.json`, so the real login is never used and `~/.codex` is never read. It
+disables update checks, analytics and feedback and leaves sandbox and approval at Codex's defaults
+(read-only in `exec`; pass `-s workspace-write` yourself if you want it to apply patches). The model
+slug is `gpt-5.5` only because Codex ships tool metadata for it (freeform `apply_patch`, tool
+search); the name is not sent anywhere. Codex needs an unrelated terminal stdin for `exec`, hence
+`</dev/null`. The page shows every input item and tool type Codex sends, unknown ones as raw JSON,
+and the composer can emit text, reasoning-summary items, function calls (schema form), freeform
+calls (a patch in a text area), and several calls at once. When requests come from more than one
+thread, the turn list gets a thread filter and "what is new" is computed within a thread.
+
+Threads: Codex keeps one thread id (`thread-id` header, `client_metadata.thread_id`, `prompt_cache_key`)
+for a whole conversation, across user turns, resumes (`codex exec resume`) and compaction; what changes
+per user turn is the turn id, root turn id, turn-metadata header and `history_initialization`. Title
+generation is its own thread (own id, `thread_source: thread_title`), `/new` starts a new one. The seat
+keys on the thread id, and as a fallback a request with an id it has not seen joins an existing thread
+when it has the same agent and thread source, the same system text and extends that thread's latest
+request (its messages are a prefix of this one's). Subagents (different agent name) and side requests
+stay separate. Caveat: a forked conversation that continues the parent's exact history merges.
+
+The loop test against real Codex runs when `TIX_SEAT_CODEX=/path/to/codex` is set.
+
+### Pass-through: let a real model answer, with breakpoints
+
+```
+uv run tix seat serve --upstream http://MODEL-HOST:8080/v1 [--upstream-model NAME] [--upstream-key-env VAR] \
+    [--break all|reply|tool|free] [--break-tool 'bash*'] [--upstream-timeout 600]
+```
+
+The upstream is any OpenAI-compatible chat-completions base (llama.cpp server, vLLM, ollama `/v1`). The key is
+read from the named environment variable only; it is never written or shown. Every request still parks on the
+page. Per turn: **Send to model**, **Edit request** (raw JSON of the chat body that will be sent, plus a
+structured "Sent upstream" view next to "Received from harness" with a list of differences) and **Answer
+myself**. The reply streams into the page, then is held: **Release** (unchanged or edited: text, tool-call names and
+arguments), **Discard, answer myself**, or **Resend request**. Reasoning text (`reasoning_content`) is shown.
+Upstream failures are held too (retry, edit, answer, or pass the error on). Break modes (page selector or flag):
+`all` stops on every request and reply (default), `reply` on replies only, `tool` only when the reply has a tool
+call (optionally matching a glob; bare text matches as a substring), `free` never stops and only records.
+
+Wire mapping (upstream is chat-completions only): a chat-completions harness (pi) is forwarded verbatim except
+`model` and the stream flags. For Responses (Codex): instructions and developer items become one system message
+(later developer messages become user messages); function calls and outputs map to tool calls and `tool`
+messages; a namespaced function is sent as `<namespace>__<name>`; a freeform tool such as `apply_patch` is sent
+as a function with one string argument `input` (its grammar is appended to the description) and the call is
+mapped back to a freeform call. Dropped and listed on the page: built-in tool types (web_search, tool_search...),
+reasoning items (encrypted, no chat equivalent), other item types, image parts (placeholder text only) and
+fields with no chat equivalent (store, include, prompt_cache_key, text, client_metadata). `max_output_tokens`
+becomes `max_tokens`, `reasoning.effort` becomes `reasoning_effort`.
+
+Keeping harnesses alive during a hold: the seat sends bytes every 5 s. For Codex they must be real SSE events (a
+repeated `response.in_progress`); SSE comments do not reset Codex's stream idle timeout, and with comments only a
+20 s idle timeout made Codex reconnect. The generated Codex config also sets `stream_idle_timeout_ms = 3600000`.
+Pi needed nothing. Non-streaming harness requests cannot be kept alive. The reply is buffered and sent to the
+harness when released (or at once in `free` mode), not token by token. `--script` and `--upstream` are exclusive.
+
+### ip: the inverse pi (`dual/`, art)
+
+`dual/ip.mjs` is a terminal program built from pi's own exported components (editor, message and
+tool-call boxes) that sits in the harness's chair of the seat server. Run pi on the left, ip on the
+right: the prompt you type in pi lands in ip as if a model had said it; you answer in ip with text
+(`hello`), calls (`/read notes.txt`, `!wc -l notes.txt`, `/edit {"path":..,"edits":[..]}`), Enter queues,
+ctrl+s (or Enter on an empty line) sends; pi runs the tools and the results appear in ip. `/system`,
+`/tools`, `/raw` show the system prompt, tool definitions and last request JSON. Nothing is vendored;
+loopback only; if the web page answers first, ip shows that reply instead.
+
+```
+cd dual && npm ci                      # pins pi 0.73.1; node_modules is gitignored and tagged CACHEDIR.TAG (postinstall)
+uv run tix seat serve                  # terminal 0
+node dual/ip.mjs                       # terminal 2 (right); --url=http://127.0.0.1:PORT or IP_URL
+# terminal 1 (left): the pi command printed by `uv run tix seat pi-config`
+```
+Tests: `cd dual && npm test` (argument parsing); `tests/test_dual.py` is the pty smoke test, run with
+`TIX_SEAT_PI=<pi> TIX_DUAL_NODE=$(which node)` (the escaping and seat-restart tests need only `TIX_DUAL_NODE`).
+ip refuses a non-loopback `--url`/`IP_URL`, never follows redirects, and prints seat-provided text with
+terminal control characters made visible.
+
 ## Sources
 
 | source | what | sessions as |
