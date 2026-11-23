@@ -28,7 +28,7 @@ from pathlib import Path
 
 from . import sitefile
 
-EXAMPLE = Path(__file__).resolve().parents[2] / "examples" / "site.example.json"
+EXAMPLE = Path(__file__).resolve().parent / "site.example.json"  # packaged; examples/ symlinks to it
 MODEL = "example-model-a"
 LONG, VERY_LONG, IDLE = 15.0, 90.0, 40.0  # scenario-time thresholds
 END = 190.0

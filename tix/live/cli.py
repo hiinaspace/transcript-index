@@ -97,10 +97,10 @@ def add(s) -> None:
     d.add_argument("--allow-host", action="append", default=[], metavar="NAME",
                    help="also accept this Host header name (repeatable); a non-loopback --host "
                    "is accepted by its own literal. No authentication either way.")
-    d.add_argument("--long-tool", type=float, default=60.0, help="seconds before long_tool")
-    d.add_argument("--very-long-tool", type=float, default=600.0)
-    d.add_argument("--idle-after", type=float, default=90.0, help="Stop-wait shown as idle after")
-    d.add_argument("--expire-after", type=float, default=1800.0, help="drop silent sessions")
+    d.add_argument("--long-tool", type=_pos_float, default=60.0, help="seconds before long_tool")
+    d.add_argument("--very-long-tool", type=_pos_float, default=600.0)
+    d.add_argument("--idle-after", type=_pos_float, default=90.0, help="Stop-wait shown as idle after")
+    d.add_argument("--expire-after", type=_pos_float, default=1800.0, help="drop silent sessions")
     d.add_argument("--context-limit", type=lambda v: int(_pos_float(v)), default=None, metavar="TOKENS",
                    help="context window size to show every agent against (default: by model id, "
                    "200k, or 1M for 1M variants or counts past 200k)")

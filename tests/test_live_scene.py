@@ -230,3 +230,18 @@ def test_sim_has_control_room_session():
     evs = [e for e in sim.scenario("default", seed=7)] if hasattr(sim, "scenario") else []
     text = json.dumps(evs) if evs else Path(sim.__file__).read_text()
     assert "ops-vault" in text
+
+
+def test_default_sim_site_ships_inside_the_package_and_daemon_flags_reject_non_finite():
+    from tix.live import cli, sim
+
+    assert sim.EXAMPLE.parent.name == "live" and sim.EXAMPLE.is_file()
+    assert sitefile.load(str(sim.EXAMPLE)).boxes
+    import argparse
+
+    p = argparse.ArgumentParser()
+    cli.add(p.add_subparsers().add_parser("live"))
+    for bad in ("nan", "inf", "-1", "0"):
+        for flag in ("--long-tool", "--very-long-tool", "--idle-after", "--expire-after"):
+            with pytest.raises(SystemExit):
+                p.parse_args(["live", "daemon", flag, bad])
