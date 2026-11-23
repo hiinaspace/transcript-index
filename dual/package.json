@@ -5,7 +5,10 @@
   "type": "module",
   "description": "ip: the inverse pi. A terminal UI built from pi's own components that sits in the harness's chair of a `tix seat` server.",
   "bin": { "ip": "./ip.mjs" },
-  "scripts": { "test": "node --test test/*.test.mjs" },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "postinstall": "node -e \"require('fs').writeFileSync('node_modules/CACHEDIR.TAG','Signature: 8a477f597d28d172789f06886806bc55\\n# regenerable npm install tree\\n')\""
+  },
   "dependencies": {
     "@mariozechner/pi-coding-agent": "0.73.1",
     "@mariozechner/pi-tui": "0.73.1"

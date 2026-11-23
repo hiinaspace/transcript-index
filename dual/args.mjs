@@ -46,7 +46,7 @@ function coerce(name, p, v) {
   const t = typeOf(p);
   if (t === "integer" || t === "number") {
     const n = Number(v);
-    if (v.trim() === "" || Number.isNaN(n)) throw new Error(`${name}: expected ${t}, got "${v}"`);
+    if (v.trim() === "" || !Number.isFinite(n) || (t === "integer" && !Number.isInteger(n))) throw new Error(`${name}: expected ${t}, got "${v}"`);
     return n;
   }
   if (t === "boolean") {
@@ -111,9 +111,15 @@ export function parseCall(tool, rest) {
       for (const t of tokenize(rest)) {
         const m = !t.quoted || t.raw.includes("=") ? /^([A-Za-z_][\w-]*)=([\s\S]*)$/.exec(t.quoted ? t.raw : t.text) : null;
         if (m && Object.hasOwn(ps, m[1])) {
-          // value may itself have been quoted: key="a b"
+          // value may itself have been quoted: key="a b". Structured values keep their own JSON
+          // quotes: try the raw text (minus one layer of outer single quotes) first.
           const vt = tokenize(m[2]);
-          const val = vt.length === 1 && vt[0].raw === m[2] ? vt[0].text : m[2];
+          let val = vt.length === 1 && vt[0].raw === m[2] ? vt[0].text : m[2];
+          const tt = typeOf(ps[m[1]]);
+          if (tt === "array" || tt === "object") {
+            const rawv = /^'[\s\S]*'$/.test(m[2]) ? m[2].slice(1, -1) : m[2];
+            try { JSON.parse(rawv); val = rawv; } catch { /* fall back to the unquoted text */ }
+          }
           args[m[1]] = coerce(m[1], ps[m[1]], val);
         } else pos.push(t.text);
       }
@@ -133,6 +139,6 @@ export function parseCall(tool, rest) {
 
 /** The tool `!cmd` means: a bash-like tool with a required string parameter. */
 export function bashTool(tools) {
-  const cand = tools.filter((t) => /^(bash|shell|sh|exec|run_command|execute)/i.test(t.name) && positionalKey(t.parameters));
+  const cand = tools.filter((t) => /^(bash|shell|sh|exec|run_command|execute)(?:$|[^a-z0-9])/i.test(t.name) && positionalKey(t.parameters));
   return cand[0] || null;
 }

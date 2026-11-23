@@ -15,10 +15,15 @@ import {
   initTheme, UserMessageComponent, AssistantMessageComponent, ToolExecutionComponent,
   getMarkdownTheme, getSelectListTheme,
 } from "@mariozechner/pi-coding-agent";
-import { parseCall, usage, bashTool } from "./args.mjs";
+import { parseCall, usage, bashTool, positionalKey } from "./args.mjs";
+import { isLoopbackUrl, sanitize, sanitizeDeep, delayFor, commonPrefix } from "./lib.mjs";
 
 const BASE = (process.argv.find((a) => a.startsWith("--url=")) || "").slice(6)
   || process.env.IP_URL || "http://127.0.0.1:8791";
+if (!isLoopbackUrl(BASE)) {
+  console.error(`ip: refusing ${BASE}: the seat server must be on loopback (127.0.0.1, ::1 or localhost).`);
+  process.exit(2);
+}
 
 // pi's palette, as raw ANSI (pi's theme object is not exported, its components use it internally)
 const fg = (hex, s) => {
@@ -49,20 +54,25 @@ let system = "";
 let harness = "harness";
 let cur = null;             // the turn we are composing a reply for
 let lastTurn = null;
+let lastMsgs = [];          // messages of the last request we ingested
 let seen = 0;               // highest turn id ingested
 let outTokens = 0;
 let connected = false;
 let queue = [];             // [{name, args, comp}]
 let queuedText = "";
-const pending = [];         // components for calls already sent, waiting for their id to come back
-const byId = new Map();     // tool_call_id -> ToolExecutionComponent
+const byId = new Map();     // tool_call_id -> ToolExecutionComponent (ids we assigned or the seat will)
+let sending = null;         // the turn whose reply POST is in flight
+let boot = null;            // seat server boot id: turn ids restart when it changes
+let latest = [];            // most recent turn summaries from the long poll
 const mine = new Set();     // turn ids we answered ourselves
 
 const note = (s) => chat.addChild(new Text(dim(s), 1, 0));
 const gap = () => chat.addChild(new Spacer(1));
 
 function toolComp(name, id, args) {
-  const c = new ToolExecutionComponent(name, id, args, { showImages: false }, undefined, tui, cwd);
+  const c = new ToolExecutionComponent(sanitize(name), id, sanitizeDeep(args), { showImages: false }, undefined, tui, cwd);
+  c.setExpanded(true);   // pi's collapsed view hides result lines the operator needs to compose the next answer
+  c.ipName = name;
   return c;
 }
 
@@ -97,7 +107,8 @@ const builtins = [
 ];
 function refreshCommands() {
   const items = tools.map((t) => ({ name: t.name, description: (t.description || "").split("\n")[0].slice(0, 70),
-    argumentHint: usage(t).split(" ").slice(1).join(" ") }));
+    argumentHint: usage(t).split(" ").slice(1).join(" ") }))
+    .map((i) => ({ name: sanitize(i.name), description: sanitize(i.description), argumentHint: sanitize(i.argumentHint) }));
   editor.setAutocompleteProvider(new CombinedAutocompleteProvider([...items, ...builtins], cwd));
 }
 
@@ -108,7 +119,7 @@ let loader = null;
 function showStatus() {
   status.clear();
   if (loader) { loader.stop(); loader = null; }
-  if (!connected) status.addChild(new Text(err("no seat server at " + BASE + ", retrying"), 1, 0));
+  if (!connected) status.addChild(new Text(err("no seat server at " + sanitize(BASE) + ", retrying"), 1, 0));
   else if (!cur) {
     loader = new Loader(tui, accent, muted, "Waiting for the harness...");
     loader.start();
@@ -129,6 +140,7 @@ function showQueue() {
 
 // ---- ingesting a request from the harness
 function incoming(text) {
+  text = sanitize(text);
   gap();
   chat.addChild(new AssistantMessageComponent({
     role: "assistant", content: [{ type: "text", text }], stopReason: "stop",
@@ -136,8 +148,15 @@ function incoming(text) {
     api: "openai-completions", provider: "harness", model: "harness", timestamp: Date.now(),
   }, false, md, "Thinking..."));
 }
-function outgoing(text) { gap(); chat.addChild(new UserMessageComponent(text, md)); }
+function outgoing(text) { gap(); chat.addChild(new UserMessageComponent(sanitize(text), md)); }
+// The wire carries result text only, not pi's success flag or diff details, so pi's write and edit
+// renderers (which hide or mis-preview results without them) are bypassed: show the returned text.
 function setResult(comp, text) {
+  text = sanitize(text);
+  if (comp.ipName === "write" || comp.ipName === "edit") {
+    chat.addChild(new Text(muted(text || "(empty result)"), 1, 0));
+    return;
+  }
   comp.updateResult({ content: [{ type: "text", text }], isError: false }, false);
 }
 function parseArgsText(a) {
@@ -150,20 +169,24 @@ function ingest(turn) {
   lastTurn = turn;
   tools = req.tools || [];
   system = req.system || "";
+  // Compare against what ip itself last showed, not the seat's previous request: turns that were
+  // answered while ip was away would otherwise leave a gap.
+  const n = seen ? commonPrefix(lastMsgs, req.messages) : 0;
+  const changed = seen > 0 && n < lastMsgs.length;
   const m = /inside ([A-Za-z0-9_.-]+)/.exec(system);
   if (m) harness = m[1];
   refreshCommands();
-  const replay = seen === 0 || turn.prefix_changed;
+  const replay = seen === 0 || changed;
   if (seen === 0 && req.messages.length > 1) note(`(joined at turn ${turn.id}; replaying ${req.messages.length} messages)`);
-  if (turn.prefix_changed) { gap(); note("-- history changed (compaction or a new session): replaying --"); }
-  if (seen === 0 || turn.prefix_changed) {
+  if (changed) { gap(); note("-- history changed (compaction or a new session): replaying --"); }
+  if (seen === 0 || changed) {
     gap();
     chat.addChild(new Text(`${bold(accent("ip"))} ${muted("the other side of pi")}\n` +
-      dim(`harness: ${harness}   system prompt: ${system.length} chars (/system)\n`) +
-      dim(`tools offered: ${tools.map((t) => t.name).join(", ") || "none"} (/tools)   request JSON: /raw   /help`), 1, 0));
+      dim(`harness: ${sanitize(harness)}   system prompt: ${system.length} chars (/system)\n`) +
+      dim(`tools offered: ${tools.map((t) => sanitize(t.name)).join(", ") || "none"} (/tools)   request JSON: /raw   /help`), 1, 0));
     byId.clear();
   }
-  const from = replay ? 0 : turn.new_from;
+  const from = replay ? 0 : n;
   for (const msg of req.messages.slice(from)) {
     if (msg.role === "user" || msg.role === "system" || msg.role === "developer") {
       if (msg.text) incoming(msg.text);
@@ -172,8 +195,9 @@ function ingest(turn) {
       const calls = msg.tool_calls || [];
       if (replay && msg.text) outgoing(msg.text);
       for (const c of calls) {
-        let comp = pending.shift();
-        if (!comp) { comp = toolComp(c.name, c.id, parseArgsText(c.arguments)); comp.setArgsComplete(); comp.markExecutionStarted(); chat.addChild(comp); }
+        if (c.id && byId.has(c.id)) continue;   // we drew this call when we sent it
+        const comp = toolComp(c.name, c.id, parseArgsText(c.arguments));
+        comp.setArgsComplete(); comp.markExecutionStarted(); chat.addChild(comp);
         byId.set(c.id, comp);
       }
     } else if (msg.role === "tool") {
@@ -183,34 +207,50 @@ function ingest(turn) {
     }
   }
   seen = turn.id;
+  lastMsgs = req.messages;
 }
 
 // ---- replying
 async function http(path, opt) {
-  const r = await fetch(BASE + path, opt);
+  const r = await fetch(BASE + path, { ...opt, redirect: "error" });   // never follow a redirect off loopback
   const body = await r.json().catch(() => ({}));
   return { ok: r.ok, status: r.status, body };
 }
 
 async function send(text, calls) {
-  if (!cur) return;
+  if (!cur || sending) return;
   const t = cur;
+  sending = t;
   mine.add(t.id);
-  const n = text.length;
-  const delay = n && n <= 600 ? Math.min(40, Math.max(2, Math.round(1500 / Math.ceil(n / 3)))) : 0;
-  const body = { text, tool_calls: calls.map((c) => ({ name: c.name, arguments: c.args })), delay_ms: delay };
-  const r = await http(`/api/turn/${t.id}/reply`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  if (!r.ok) {
+  const rnd = Math.random().toString(36).slice(2, 6);
+  const ids = calls.map((_, k) => `ip_${t.id}_${k + 1}_${rnd}`);
+  const body = { text, delay_ms: delayFor(text, calls),
+    tool_calls: calls.map((c, k) => ({ id: ids[k], name: c.name, arguments: c.args })) };
+  const giveBack = () => { if (text && !calls.length && !editor.getText()) editor.setText(text); };
+  try {
+    const r = await http(`/api/turn/${t.id}/reply`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    if (!r.ok) {
+      mine.delete(t.id);
+      if (r.status === 409) note("The page answered first; showing its reply.");
+      else note(`reply refused: ${sanitize(r.body.error || r.status)}`);
+      giveBack();
+      return;
+    }
+    if (cur !== t) return;   // the seat restarted underneath us; state was reset
+    if (text) outgoing(text);
+    calls.forEach((c, k) => { c.comp.setArgsComplete(); c.comp.markExecutionStarted(); queueBox.removeChild(c.comp); chat.addChild(c.comp); byId.set(ids[k], c.comp); });
+    outTokens += tokens(text.length + calls.reduce((s, c) => s + c.name.length + JSON.stringify(c.args).length, 0));
+    queue = []; queuedText = ""; cur = null;
+    showQueue();
+  } catch (e) {
+    // ambiguous: the POST may or may not have landed. Do not resend; the poll shows what happened.
     mine.delete(t.id);
-    if (r.status === 409) { note("The page answered first; showing its reply."); return; }
-    note(`reply refused: ${r.body.error || r.status}`);
-    return;
+    note(err(`reply not confirmed (${sanitize(e && e.message || e)}); the draft is back in the editor if it was plain text`));
+    giveBack();
+  } finally {
+    sending = null;
+    reconcile().catch(() => {});
   }
-  if (text) outgoing(text);
-  for (const c of calls) { c.comp.setArgsComplete(); c.comp.markExecutionStarted(); queueBox.removeChild(c.comp); chat.addChild(c.comp); pending.push(c.comp); }
-  outTokens += tokens(text.length + calls.reduce((s, c) => s + c.name.length + JSON.stringify(c.args).length, 0));
-  queue = []; queuedText = ""; cur = null;
-  showQueue();
 }
 
 function queueCall(tool, rest) {
@@ -223,8 +263,8 @@ function queueCall(tool, rest) {
 
 function show(title, text) {
   gap();
-  chat.addChild(new Text(muted(title), 1, 0));
-  chat.addChild(new Text(dim(text), 1, 0));
+  chat.addChild(new Text(muted(sanitize(title)), 1, 0));
+  chat.addChild(new Text(dim(sanitize(text)), 1, 0));
 }
 
 const HELP = [
@@ -264,13 +304,13 @@ async function onSubmit(text) {
   if (mm && mm[1] === "drop") return dropQueue();
   if (mm) {
     const tool = tools.find((t) => t.name === mm[1]);
-    if (!tool) { note(err(`no tool "${mm[1]}" in this request (offered: ${tools.map((t) => t.name).join(", ")})`)); return; }
+    if (!tool) { note(err(`no tool "${sanitize(mm[1])}" in this request (offered: ${tools.map((t) => sanitize(t.name)).join(", ")})`)); return; }
     return queueCall(tool, mm[2]);
   }
   if (text.startsWith("!")) {
     const b = bashTool(tools);
     if (!b) { note(err("no bash-like tool in this request")); return; }
-    return queueCall(b, JSON.stringify({ [Object.keys(b.parameters.properties).find((k) => (b.parameters.required || []).includes(k)) || "command"]: text.slice(1).trim() }));
+    return queueCall(b, JSON.stringify({ [positionalKey(b.parameters)]: text.slice(1).trim() }));
   }
   if (queue.length) { queuedText = queuedText ? queuedText + "\n" + text : text; return showQueue(); }
   return send(text, []);
@@ -305,10 +345,55 @@ async function replyElsewhere(turn) {
   const r = full.reply;
   if (!r) return;
   note(`(turn ${turn.id} was answered from the page)`);
+  if (r.error) note(err(`page replied with an error: HTTP ${sanitize(r.error.status)} ${sanitize(r.error.message)}`));
   if (r.text) outgoing(r.text);
-  for (const c of r.tool_calls || []) {
+  (r.tool_calls || []).forEach((c, k) => {
     const comp = toolComp(c.name, "page", parseArgsText(c.arguments));
-    comp.setArgsComplete(); comp.markExecutionStarted(); chat.addChild(comp); pending.push(comp);
+    comp.setArgsComplete(); comp.markExecutionStarted(); chat.addChild(comp);
+    byId.set(c.id || `call_${turn.id}_${k + 1}`, comp);   // the seat names unnamed calls call_<turn>_<n>
+  });
+}
+
+// forget everything about the old session (seat restarted: turn ids start over)
+function resetSession() {
+  cur = null; queue = []; queuedText = ""; seen = 0; lastTurn = null; lastMsgs = [];
+  byId.clear(); mine.clear(); latest = [];
+  queueBox.clear();
+  gap(); note("-- the seat server restarted; starting over --");
+  showQueue();
+}
+
+// Settle the turn we were composing for and pick up the next waiting one. Serialized, and held off
+// while a reply POST is in flight so the poll cannot clear or replace the turn being answered.
+let chain = Promise.resolve();
+function reconcile() {
+  const p = chain.then(doReconcile);
+  chain = p.catch(() => {});
+  return p;
+}
+async function doReconcile() {
+  if (sending) return;
+  const turns = latest;
+  if (cur) {
+    const s = turns.find((x) => x.id === cur.id);
+    if (s && s.state !== "waiting") {
+      const t = cur;
+      cur = null; queue = []; queuedText = "";
+      if (s.state === "abandoned") note("(the harness hung up on this turn)");
+      else if (!mine.has(t.id)) await replyElsewhere(t);
+      showQueue();
+    }
+  }
+  if (!cur) {
+    const w = turns.find((x) => x.state === "waiting" && x.id > seen);
+    if (w) {
+      const full = (await http(`/api/turn/${w.id}`)).body;
+      if (full && full.request && !cur && !sending) {
+        ingest(full);
+        cur = full;
+        showQueue();
+      }
+    }
   }
 }
 
@@ -316,34 +401,19 @@ async function poll() {
   let since = -1;
   for (;;) {
     try {
+      const info = (await http("/api/info")).body;
+      if (info && info.boot && info.boot !== boot) {
+        if (boot !== null) { resetSession(); since = -1; }
+        boot = info.boot;
+      }
       const r = await http(`/api/turns?since=${since}&wait=20`);
       if (!r.ok) throw new Error("bad status");
       if (!connected) { connected = true; showStatus(); }
       since = r.body.version;
-      const turns = r.body.turns;
-      // someone else resolved the turn we were composing for
-      if (cur) {
-        const s = turns.find((x) => x.id === cur.id);
-        if (s && s.state !== "waiting") {
-          const t = cur;
-          cur = null; queue = []; queuedText = "";
-          if (s.state === "abandoned") note("(the harness hung up on this turn)");
-          else if (!mine.has(t.id)) await replyElsewhere(t);
-          showQueue();
-        }
-      }
-      if (!cur) {
-        const w = turns.find((x) => x.state === "waiting" && x.id > seen);
-        if (w) {
-          const full = (await http(`/api/turn/${w.id}`)).body;
-          if (full && full.request) {
-            ingest(full);
-            cur = full;
-            showQueue();
-          }
-        }
-      }
+      latest = r.body.turns;
+      await reconcile();
     } catch {
+      since = -1;
       if (connected) { connected = false; showStatus(); }
       await new Promise((r) => setTimeout(r, 1000));
     }
