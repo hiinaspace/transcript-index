@@ -13,6 +13,7 @@ from collections.abc import Iterator
 
 PATH = "/v1/chat/completions"
 REDACT = {"authorization", "proxy-authorization", "x-api-key", "api-key", "cookie"}
+AUTH_SCHEMES = {"bearer", "basic", "digest", "token", "negotiate"}
 KNOWN_MSG = {"role", "content", "tool_calls", "tool_call_id", "name"}
 
 
@@ -24,7 +25,9 @@ def redact_headers(headers) -> dict:
     out = {}
     for k, v in headers.items():
         if k.lower() in REDACT:
-            scheme = v.split(" ", 1)[0] if " " in v else ""
+            first = v.split(" ", 1)[0]
+            scheme = first if k.lower() in ("authorization", "proxy-authorization") and " " in v \
+                and first.lower() in AUTH_SCHEMES else ""
             out[k] = (scheme + " " if scheme else "") + f"[redacted, {len(v)} chars]"
         else:
             out[k] = v
@@ -135,7 +138,7 @@ def _frame(obj) -> bytes:
 
 
 def encode_reply(reply: dict, *, model: str, rid: str, created: int, request_tokens: int = 0,
-                 id_prefix: str = "call") -> Iterator[tuple[bytes, float]]:
+                 id_prefix: str = "call", seq_start: int = 0) -> Iterator[tuple[bytes, float]]:
     """SSE frames for a normalized reply. `delay_ms` 0 sends text and arguments in one chunk each;
     otherwise they are cut into small pieces with that pause between pieces."""
     delay = max(0, int(reply.get("delay_ms") or 0)) / 1000.0
@@ -151,6 +154,8 @@ def encode_reply(reply: dict, *, model: str, rid: str, created: int, request_tok
                                 "code": e.get("status", 500)}}), 0.0
         return
     yield chunk({"role": "assistant", "content": ""}), 0.0
+    if reply.get("reasoning"):
+        yield chunk({"reasoning_content": reply["reasoning"]}), 0.0
     text = reply.get("text") or ""
     if text:
         for p in _chunks(text, piece):
@@ -175,6 +180,8 @@ def reply_json(reply: dict, *, model: str, rid: str, created: int, request_token
              for i, c in enumerate(reply.get("tool_calls", []))]
     if calls:
         msg["tool_calls"] = calls
+    if reply.get("reasoning"):
+        msg["reasoning_content"] = reply["reasoning"]
     return {"id": rid, "object": "chat.completion", "created": created, "model": model,
             "choices": [{"index": 0, "message": msg, "finish_reason": finish_reason(reply)}],
             "usage": _usage(request_tokens, reply)}

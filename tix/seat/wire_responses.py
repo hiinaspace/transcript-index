@@ -270,19 +270,22 @@ def _response(rid, model, created, status, output=(), usage=None, extra=None) ->
     return r
 
 
-def keepalive(*, model: str, rid: str, created: int) -> bytes:
+def keepalive(*, model: str, rid: str, created: int, n: int = 0) -> bytes:
     """A real `response.in_progress` event. SSE comments do not work for Codex: its stream idle
-    timeout is reset only by events the SSE parser yields, and comments never reach it."""
-    return (b"event: response.in_progress\ndata: " + json.dumps(
-        {"type": "response.in_progress", "sequence_number": 0,
+    timeout is reset only by events the SSE parser yields, and comments never reach it.
+    The n-th keepalive is sequence number n; the first one opens the stream (`response.created`)."""
+    typ = "response.created" if n == 0 else "response.in_progress"
+    return (f"event: {typ}\ndata: ".encode() + json.dumps(
+        {"type": typ, "sequence_number": n,
          "response": _response(rid, model, created, "in_progress")}, separators=(",", ":")).encode() + b"\n\n")
 
 
 def encode_reply(reply: dict, *, model: str, rid: str, created: int, request_tokens: int = 0,
-                 id_prefix: str = "call") -> Iterator[tuple[bytes, float]]:
+                 id_prefix: str = "call", seq_start: int = 0) -> Iterator[tuple[bytes, float]]:
+    """`seq_start` is the number of keepalive events already sent (the first was response.created)."""
     delay = max(0, int(reply.get("delay_ms") or 0)) / 1000.0
     piece = 3 if delay else 10**9
-    seq = [0]
+    seq = [seq_start]
 
     def ev(typ, **kw) -> bytes:
         kw["type"] = typ
@@ -296,7 +299,8 @@ def encode_reply(reply: dict, *, model: str, rid: str, created: int, request_tok
             rid, model, created, "failed",
             extra={"error": {"code": str(e.get("status", 500)), "message": str(e.get("message", "error"))}})), 0.0
         return
-    yield ev("response.created", response=_response(rid, model, created, "in_progress")), 0.0
+    if seq_start == 0:
+        yield ev("response.created", response=_response(rid, model, created, "in_progress")), 0.0
     yield ev("response.in_progress", response=_response(rid, model, created, "in_progress")), 0.0
     items = _items(reply, rid, id_prefix)
     for oi, it in enumerate(items):
@@ -348,5 +352,10 @@ def encode_reply(reply: dict, *, model: str, rid: str, created: int, request_tok
 
 def reply_json(reply: dict, *, model: str, rid: str, created: int, request_tokens: int = 0,
                id_prefix: str = "call") -> dict:
+    fr = reply.get("finish_reason")
+    if fr in ("length", "content_filter"):
+        why = "max_output_tokens" if fr == "length" else "content_filter"
+        return _response(rid, model, created, "incomplete", _items(reply, rid, id_prefix),
+                         _usage(request_tokens, reply), {"incomplete_details": {"reason": why}})
     return _response(rid, model, created, "completed", _items(reply, rid, id_prefix),
                      _usage(request_tokens, reply))

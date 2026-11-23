@@ -350,6 +350,8 @@ class Acc:
         if isinstance(obj.get("usage"), dict):
             self.usage = obj["usage"]
         for ch in obj.get("choices") or []:
+            if ch.get("index", 0) != 0:        # n > 1: keep the first choice, not a blend of all
+                continue
             d = ch.get("delta") or ch.get("message") or {}
             if isinstance(d.get("content"), str):
                 self.text += d["content"]
@@ -372,7 +374,7 @@ class Acc:
     def snapshot(self, done: bool = False) -> dict:
         fr = self.finish if self.finish in ("stop", "tool_calls", "length", "content_filter") else None
         return {"text": self.text, "reasoning": self.reasoning,
-                "tool_calls": [{k: v for k, v in c.items() if v != "" or k == "arguments"}
+                "tool_calls": [{k: v for k, v in c.items() if v != "" or k in ("name", "arguments")}
                                for _, c in sorted(self.calls.items())],
                 "finish_reason": fr, "upstream_finish": self.finish, "usage": self.usage,
                 "model": self.model, "chunks": self.chunks, "done": done, "delay_ms": 0, "error": None}
@@ -398,9 +400,14 @@ class Stream:
         self.acc = Acc()
         self.q: queue.Queue = queue.Queue()
         self.conn = None
+        self.sock = None
         self.cancelled = threading.Event()
         self.t = threading.Thread(target=self._run, daemon=True)
         self.t.start()
+
+    def _scrub(self, text: str) -> str:
+        k = self.cfg.key()
+        return text.replace(k, "[redacted key]") if k else text
 
     def snapshot(self) -> dict:
         with self.lock:
@@ -409,8 +416,9 @@ class Stream:
     def cancel(self) -> None:
         self.cancelled.set()
         try:
-            if self.conn and self.conn.sock:
-                self.conn.sock.shutdown(socket.SHUT_RDWR)   # wakes a reader blocked in recv
+            sock = self.sock or (self.conn.sock if self.conn else None)   # the response owns it after getresponse()
+            if sock:
+                sock.shutdown(socket.SHUT_RDWR)   # wakes a reader blocked in recv
         except OSError:
             pass
         try:
@@ -427,7 +435,7 @@ class Stream:
             if self.cancelled.is_set():
                 self.q.put(("done", acc.snapshot(done=True)))
             else:
-                msg = f"{type(e).__name__}: {e}"
+                msg = self._scrub(f"{type(e).__name__}: {e}")
                 self.q.put(("error", {"status": 502, "message": msg[:600], "partial": acc.snapshot()}))
 
     def _request(self, acc: Acc):
@@ -437,6 +445,7 @@ class Stream:
         if cfg.key():
             hdr["Authorization"] = "Bearer " + cfg.key()
         self.conn.request("POST", cfg.path("/chat/completions"), body=json.dumps(self.body).encode(), headers=hdr)
+        self.sock = self.conn.sock
         r = self.conn.getresponse()
         if r.status != 200:
             raw = r.read(65536).decode("utf-8", "replace")
@@ -446,7 +455,7 @@ class Stream:
                 raw = e.get("message", raw) if isinstance(e, dict) else str(e)
             except ValueError:
                 pass
-            self.q.put(("error", {"status": r.status, "message": f"upstream HTTP {r.status}: {raw[:600]}",
+            self.q.put(("error", {"status": r.status, "message": self._scrub(f"upstream HTTP {r.status}: {raw[:600]}"),
                                   "partial": acc.snapshot()}))
             return
         if "event-stream" not in (r.getheader("Content-Type") or ""):
@@ -457,7 +466,7 @@ class Stream:
         saw_done = False
         while True:
             line = r.readline()
-            if not line:
+            if not line or self.cancelled.is_set():
                 break
             line = line.strip()
             if not line.startswith(b"data:"):
@@ -470,7 +479,7 @@ class Stream:
             if isinstance(obj, dict) and obj.get("error"):
                 e = obj["error"]
                 m = e.get("message", e) if isinstance(e, dict) else e
-                self.q.put(("error", {"status": 502, "message": f"upstream error in stream: {str(m)[:600]}",
+                self.q.put(("error", {"status": 502, "message": self._scrub(f"upstream error in stream: {str(m)[:600]}"),
                                       "partial": acc.snapshot()}))
                 return
             with self.lock:
