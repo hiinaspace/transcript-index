@@ -1,7 +1,7 @@
 """Make a publishable copy of a tix index for screen demos, and check it for leaks.
 
     python3 scrub_index.py scrub SRC_DB DST_DB DST_VAULT_DIR [--repo TIX_REPO] [--vault REAL_VAULT]
-    python3 scrub_index.py check DST_DB [--text FILE ...] [--repo ...] [--vault REAL_VAULT] SRC_DB
+    python3 scrub_index.py check DST_DB SRC_DB [--text FILE ...] [--ui FILE ...] [--dst-vault DIR] [--vault REAL_VAULT]
 
 The copy keeps the shape and the timing of the real data (sessions, parent links, states, token
 counts, durations) and replaces every free-text value with an invented one. Only an allowlist of
@@ -18,7 +18,10 @@ that contains a real string is redrawn.
 """
 
 import argparse
+import datetime
 import hashlib
+import json
+import math
 import os
 import random
 import re
@@ -85,10 +88,79 @@ SAFE_NAMES = set(
     "Skill exec exec_command shell_command apply_patch write_stdin wait wait_agent send_message js tool_result "
     "SubagentHandback compaction other scheduled start subagent".split()
 ) | {"S message", "agent/subagent message", "task notification", "side-session note", "reminder-only"}
-ISO = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z?$")
-MODEL_RE = re.compile(r"^(claude|gpt|codex)-[a-z0-9.\-]+$")
+STATES = {"inference", "tool", "subagent", "wait_background", "wait_s", "wait_other", "harness", "gap"}
+ISO = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z")
+# a public model id is a family, then only version numbers and words from this fixed list; a private
+# alias such as gpt-<client>-<project> has a word that is not on it and is dropped
+MODEL_FAMILIES = {"claude", "gpt", "codex"}
+MODEL_WORDS = {"opus", "sonnet", "haiku", "fable", "codex", "mini", "nano", "pro", "astra", "max", "spark",
+               "preview", "latest", "turbo", "instant"}
+MODEL_NUM = re.compile(r"\d+(\.\d+)?(\[1m\])?")
 EFFORTS = {"low", "medium", "high", "xhigh", "max", "ultra"}
 HOSTS = ["machine-1", "machine-2", "machine-3", "machine-4"]
+
+
+def public_model(n) -> bool:
+    if not isinstance(n, str) or len(n) > 64:
+        return False
+    head, *rest = n.split("-")
+    return head in MODEL_FAMILIES and bool(rest) and all(p in MODEL_WORDS or MODEL_NUM.fullmatch(p) for p in rest)
+
+
+def safe_name(n) -> bool:
+    return isinstance(n, str) and (n in SAFE_NAMES or public_model(n))
+
+
+def iso_ok(v) -> bool:
+    """A real timestamp in the normalized form, not just something that looks like one."""
+    if not isinstance(v, str) or not ISO.fullmatch(v):
+        return False
+    try:
+        datetime.datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return True
+
+
+def num_ok(v, integer: bool = False) -> bool:
+    """A finite non-negative number of the right type (SQLite columns can hold text)."""
+    if isinstance(v, bool) or not isinstance(v, int if integer else (int, float)):
+        return False
+    return math.isfinite(v) and v >= 0
+
+
+def alias_for(rng, used: set[str], bad: set[str]) -> str:
+    """An unused invented project name with no real string in it; raises when none is left."""
+    for _ in range(500):
+        f = f"{rng.choice(ADJ)}-{rng.choice(NOUN)}"
+        if f not in used and not hits(f, bad):
+            return f
+    for a in ADJ:  # random draws gave out: walk the whole pool before giving up
+        for n in NOUN:
+            f = f"{a}-{n}"
+            if f not in used and not hits(f, bad):
+                return f
+    raise SystemExit("no clean unused project alias left; extend ADJ/NOUN or trim the sensitive set")
+
+
+def room_title(i: int, bad: set[str]) -> str:
+    for t in (ROOMS[i][0], f"workspace {i + 1}", f"area {i + 1}"):
+        if not hits(t, bad):
+            return t
+    raise SystemExit("no clean room title")
+
+
+def check_fresh(dst_db: str, dst_vault: str, vault: str | None) -> None:
+    """Refuse a reused destination: output goes to new places only, never over or beside real notes."""
+    if os.path.exists(dst_db):
+        raise SystemExit("destination exists; use a fresh name")
+    v = Path(dst_vault).expanduser().resolve()
+    if v.exists() and (not v.is_dir() or any(v.iterdir())):
+        raise SystemExit("destination vault must be a new or empty directory")
+    if vault:
+        rv = Path(vault).expanduser().resolve()
+        if v == rv or rv in v.parents or v in rv.parents:
+            raise SystemExit("destination vault overlaps the real vault")
 
 
 # ---------------------------------------------------------------- real sensitive set (never printed)
@@ -103,6 +175,8 @@ def sensitive_set(src_db: str, vault: str | None) -> set[str]:
     con.close()
     if vault:
         v = Path(vault).expanduser()
+        if not v.is_dir():
+            raise SystemExit("vault is not a directory; the sensitive set would be incomplete")
         for f in (v / "projects").glob("*.md"):
             out.add(f.stem)
         for f in (v / "desk" / "rooms").glob("*.md"):
@@ -130,6 +204,7 @@ def main_scrub(a) -> None:
     sys.path.insert(0, str(Path(a.repo).expanduser()))
     from tix import db as tixdb  # the real schema, so the copy loads in any viewer version
 
+    check_fresh(a.dst, a.dst_vault, a.vault)
     bad = sensitive_set(a.src, a.vault)
     redraws = 0
 
@@ -145,8 +220,6 @@ def main_scrub(a) -> None:
 
     src = sqlite3.connect(f"file:{a.src}?mode=ro", uri=True)
     src.row_factory = sqlite3.Row
-    if os.path.exists(a.dst):
-        raise SystemExit("destination exists; use a fresh name")
     dst = tixdb.connect(a.dst)
 
     # real rooms (title-less use: only their project lists and order)
@@ -169,17 +242,14 @@ def main_scrub(a) -> None:
     for p in sorted(nsess, key=lambda p: (-nsess[p], p)):
         if p in pmap:
             continue
-        for _ in range(500):
-            f = f"{rng0.choice(ADJ)}-{rng0.choice(NOUN)}"
-            if f not in used and not hits(f, bad):
-                break
+        f = alias_for(rng0, used, bad)
         pmap[p] = f
         used.add(f)
     # fake vault: the rooms, with invented projects only
     vd = Path(a.dst_vault) / "desk" / "rooms"
     vd.mkdir(parents=True, exist_ok=True)
     for i, rr in enumerate(real_rooms[: len(ROOMS)]):
-        title = ROOMS[i][0]
+        title = room_title(i, bad)
         projs = [pmap[p] for p in dict.fromkeys(rr["projects"]) if p in pmap]
         (vd / f"{title.replace(' ', '-')}.md").write_text(
             f"---\ntitle: {title}\norder: {i + 1}\nprojects: [{', '.join(projs)}]\n---\n")
@@ -216,32 +286,43 @@ def main_scrub(a) -> None:
             r["vendor"] if r["vendor"] in VENDORS else "other", r["source"] if r["source"] in SOURCES else "other",
             h(a.seed, "n" + str(r["native_id"])), msid(r["parent_sid"]), kind, host,
             f"/home/demo/src/{fproj}" if fproj else "/home/demo", title_of(r["sid"], kind, fproj),
-            r["started"], r["ended"], fproj, "demo", None, "{}", None, r["n_msgs"]))
+            r["started"] if iso_ok(r["started"]) else None, r["ended"] if iso_ok(r["ended"]) else None,
+            fproj, "demo", None, "{}", None, r["n_msgs"] if num_ok(r["n_msgs"], True) else None))
     dst.executemany("INSERT INTO sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
 
-    dropped = [0, 0]
+    dropped = [0, 0]  # names dropped, values dropped or rows skipped for a wrong type
 
     def name_ok(n):
         if n is None:
             return None
-        if n in SAFE_NAMES or MODEL_RE.match(n):
+        if safe_name(n):
             return n
         dropped[0] += 1
         return None
 
+    def keep(ok, v):
+        if v is None or ok:
+            return v
+        dropped[1] += 1
+        return None
+
     batch = []
     for r in src.execute("SELECT sid,t0,t1,state,name,wlen FROM states"):
-        batch.append((msid(r[0]), r[1], r[2], r[3], name_ok(r[4]), r[5]))
+        if not (num_ok(r[1]) and num_ok(r[2]) and r[3] in STATES):
+            dropped[1] += 1
+            continue
+        batch.append((msid(r[0]), r[1], r[2], r[3], name_ok(r[4]), keep(num_ok(r[5]), r[5])))
         if len(batch) >= 50000:
             dst.executemany("INSERT INTO states VALUES(?,?,?,?,?,?)", batch)
             batch = []
     dst.executemany("INSERT INTO states VALUES(?,?,?,?,?,?)", batch)
     batch = []
     for r in src.execute("SELECT usage_key,sid,ts,model,effort,input,cache_read,cache_write,output,reasoning,turn_kind,turn FROM usage"):
-        mdl = r[3] if r[3] and MODEL_RE.match(r[3]) else None
+        mdl = r[3] if public_model(r[3]) else None
         tk = r[10] if r[10] in SAFE_NAMES else None
-        batch.append((h(a.seed, "u" + str(r[0])), msid(r[1]), r[2], mdl, r[4] if r[4] in EFFORTS else None,
-                      r[5], r[6], r[7], r[8], r[9], tk, r[11]))
+        ints = [keep(num_ok(v, True), v) for v in (r[5], r[6], r[7], r[8], r[9], r[11])]
+        batch.append((h(a.seed, "u" + str(r[0])), msid(r[1]), keep(iso_ok(r[2]), r[2]), mdl,
+                      r[4] if r[4] in EFFORTS else None, *ints[:5], tk, ints[5]))
         if len(batch) >= 50000:
             dst.executemany("INSERT INTO usage VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", batch)
             batch = []
@@ -259,49 +340,155 @@ def main_scrub(a) -> None:
 
 
 # ---------------------------------------------------------------- check
-def main_check(a) -> None:
-    bad = sensitive_set(a.src, a.vault)
-    con = sqlite3.connect(f"file:{a.dst}?mode=ro", uri=True)
-    idcols = {"sid", "parent_sid", "native_id", "usage_key"}
-    # columns that hold only fixed public vocabulary (harness, vendor, state, tool and model names)
-    # by allowlist; a real term such as a common word can sit inside e.g. a model id legitimately
-    vocab = {"service", "vendor", "source", "kind", "state", "name", "model", "effort", "turn_kind"}
-    cells, hit_cells = 0, 0
-    tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'fts%'")]
+COMPOUND = re.compile(r"[a-z0-9]+(?:[-_.][a-z0-9]+)*")
+SID_RE = re.compile(r"[a-z\-]+:[0-9a-f]{24}")
+HEX_RE = re.compile(r"[0-9a-f]{24}")
+CWD_RE = re.compile(r"/home/demo(/src/[a-z0-9\-]+)?")
+# every column the scrub fills, by exact allowed values (None = NULL only; a function = validator)
+EXACT = {
+    ("sessions", "service"): lambda v: v in SERVICES | {"other"},
+    ("sessions", "vendor"): lambda v: v in VENDORS,
+    ("sessions", "source"): lambda v: v in SOURCES | {"other"},
+    ("sessions", "kind"): lambda v: v in KINDS,
+    ("sessions", "host"): lambda v: v in HOSTS,
+    ("sessions", "map_how"): lambda v: v == "demo",
+    ("sessions", "paths"): lambda v: v == "{}",
+    ("sessions", "hint"): lambda v: False,
+    ("sessions", "file"): lambda v: False,
+    ("sessions", "cwd"): lambda v: bool(CWD_RE.fullmatch(v)),
+    ("sessions", "sid"): lambda v: bool(SID_RE.fullmatch(v)),
+    ("sessions", "parent_sid"): lambda v: bool(SID_RE.fullmatch(v)),
+    ("sessions", "native_id"): lambda v: bool(HEX_RE.fullmatch(v)),
+    ("sessions", "started"): iso_ok,
+    ("sessions", "ended"): iso_ok,
+    ("states", "sid"): lambda v: bool(SID_RE.fullmatch(v)),
+    ("states", "state"): lambda v: v in STATES,
+    ("states", "name"): safe_name,
+    ("usage", "sid"): lambda v: bool(SID_RE.fullmatch(v)),
+    ("usage", "usage_key"): lambda v: bool(HEX_RE.fullmatch(v)),
+    ("usage", "ts"): iso_ok,
+    ("usage", "model"): public_model,
+    ("usage", "effort"): lambda v: v in EFFORTS,
+    ("usage", "turn_kind"): lambda v: v in SAFE_NAMES,
+}
+FILLED = {"sessions", "states", "usage"}
+
+
+def public_vocab(v: str) -> bool:
+    return (v in SAFE_NAMES or v in SERVICES or v in VENDORS or v in SOURCES or v in KINDS or v in STATES
+            or v in EFFORTS or v in HOSTS or public_model(v))
+
+
+def api_hits(text: str, bad: set[str], ui: set[str]) -> int:
+    """Hits in captured API bodies (one JSON document per line). Values are checked whole: only an
+    exact public-vocabulary value is exempt. Keys are exempt only when the viewer's own files spell
+    them. A line that is not JSON is checked as plain text with no exemption."""
+    n = 0
+    stack = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            stack.append(json.loads(line))
+        except ValueError:
+            n += hits(line, bad)
+    while stack:
+        o = stack.pop()
+        if isinstance(o, dict):
+            for k, v in o.items():
+                if str(k).lower() not in ui:
+                    n += hits(str(k), bad)
+                stack.append(v)
+        elif isinstance(o, list):
+            stack.extend(o)
+        elif isinstance(o, str) and not public_vocab(o):
+            n += hits(o, bad)
+    return n
+
+
+def dom_hits(text: str, bad: set[str], ui: set[str]) -> int:
+    """Hits in a page text dump. A whole word or hyphen/dot/underscore-joined compound is blanked
+    only when it is, as spelled, in the viewer's own files (ui) or is public vocabulary; a sensitive
+    term inside a longer data compound (theme-private) is therefore still seen."""
+    t = COMPOUND.sub(lambda m: " " if m.group(0) in ui or public_vocab(m.group(0)) else m.group(0), text.lower())
+    return hits(t, bad)
+
+
+def ui_vocab_from_text(text: str) -> set[str]:
+    ui: set[str] = set()
+    for c in COMPOUND.findall(text.lower()):
+        ui.add(c)
+        if re.fullmatch(r"[a-z0-9]+(\.[a-z0-9]+)+", c):  # state.theme also spells the word theme
+            ui.update(c.split("."))
+    return ui
+
+
+def ui_vocab(files) -> set[str]:
+    ui: set[str] = set()
+    for f in files:
+        ui |= ui_vocab_from_text(Path(f).read_text(errors="replace"))
+    return ui
+
+
+def vault_hits(root: Path, bad: set[str]) -> int:
+    """Hits in the invented vault's file names and contents; it may hold only desk/rooms/*.md."""
+    n = 0
+    for f in root.rglob("*"):
+        rel = f.relative_to(root)
+        n += hits(str(rel), bad)
+        if f.is_file():
+            if not (len(rel.parts) == 3 and rel.parts[:2] == ("desk", "rooms") and f.suffix == ".md"):
+                n += 1  # a file that should not be there
+            else:
+                n += hits(f.read_text(errors="replace"), bad)
+    return n
+
+
+def db_problems(con, bad: set[str]) -> tuple[int, int, int]:
+    """(distinct text cells scanned, cells with a real string in them, values breaking the schema)."""
+    cells = hit_cells = bad_vals = 0
+    tables = [r[0] for r in con.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'fts%' AND name NOT LIKE 'sqlite_%'")]
     for t in tables:
-        cols = [r[1] for r in con.execute(f"PRAGMA table_info({t})")
-                if (r[2] or "").upper() in ("TEXT", "") and r[1] not in idcols | vocab]
-        for c in cols:
-            vals = [str(v) for (v,) in con.execute(f"SELECT DISTINCT {c} FROM {t} WHERE {c} IS NOT NULL")
-                    if not ISO.match(str(v))]  # timestamps are digits only
+        if t not in FILLED:  # messages, spans, quota, files and anything else must be empty
+            bad_vals += con.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
+            continue
+        for _, c, typ, *_r in con.execute(f"PRAGMA table_info({t})"):
+            typ = (typ or "").upper()
+            if typ in ("INTEGER", "REAL"):  # non-STRICT columns can hold text
+                bad_vals += con.execute(
+                    f"SELECT count(*) FROM {t} WHERE typeof({c}) NOT IN ('integer','real','null')").fetchone()[0]
+                continue
+            exact = EXACT.get((t, c))
+            vals = [v for (v,) in con.execute(f"SELECT DISTINCT {c} FROM {t} WHERE {c} IS NOT NULL")]
+            if exact:
+                bad_vals += sum(1 for v in vals if not (isinstance(v, str) and exact(v)))
+                continue
+            vals = [str(v) for v in vals]
             cells += len(vals)
             blob = "\n".join(vals).lower()
             hit_cells += sum(1 for b in bad if b in blob)
-    # ids are hex hashes behind a service prefix; check the prefixes, and that no free pages or
-    # message text are left in the file
-    pre = {v.split(":", 1)[0] for (v,) in con.execute("SELECT DISTINCT sid FROM sessions")}
-    assert pre <= SERVICES | {"other"}, "unexpected id prefix"
-    assert all(re.fullmatch(r"[a-z\-]+:[0-9a-f]{24}", v) for (v,) in con.execute("SELECT DISTINCT sid FROM sessions"))
+    return cells, hit_cells, bad_vals
+
+
+def main_check(a) -> None:
+    bad = sensitive_set(a.src, a.vault)
+    if not bad:
+        raise SystemExit("sensitive set is empty (wrong source or vault?); refusing to report a pass")
+    con = sqlite3.connect(f"file:{a.dst}?mode=ro", uri=True)
+    cells, hit_cells, bad_vals = db_problems(con, bad)
     free = con.execute("PRAGMA freelist_count").fetchone()[0]
     nmsg = con.execute("SELECT count(*) FROM messages").fetchone()[0]
     raw_hits = free + nmsg
+    ui = ui_vocab(a.ui)
     txt_hits = 0
-    # page dumps carry the viewer's own fixed wording; words that occur in the viewer's static files
-    # (--ui) are blanked from the dumps first, so only data-derived text is held to the check
-    ui = set()
-    for f in a.ui:
-        ui |= set(re.findall(r"[a-z0-9]+", Path(f).read_text(errors="replace").lower()))
     for f in a.text:
-        t = Path(f).read_text(errors="replace").lower()
-        t = re.sub(r"claude-[a-z\-]+|chatgpt[a-z\-]*|codex|duet[a-z\-]*", " ", t)  # harness names
-        if f.endswith("api.txt"):  # JSON keys are fixed vocabulary
-            t = re.sub(r'"[a-z_0-9]+":', " ", t)
-        else:
-            t = re.sub(r"[a-z0-9]+", lambda m: " " if m.group(0) in ui else m.group(0), t)
-        txt_hits += hits(t, bad)
-    print(f"sensitive_terms {len(bad)} distinct_text_cells {cells} cell_hits {hit_cells} "
-          f"free_pages_plus_messages {raw_hits} text_files {len(a.text)} text_hits {txt_hits}")
-    if hit_cells or raw_hits or txt_hits:
+        t = Path(f).read_text(errors="replace")
+        txt_hits += api_hits(t, bad, ui) if f.endswith("api.txt") else dom_hits(t, bad, ui)
+    vh = vault_hits(Path(a.dst_vault), bad) if a.dst_vault else 0
+    print(f"sensitive_terms {len(bad)} distinct_text_cells {cells} cell_hits {hit_cells} bad_values {bad_vals} "
+          f"free_pages_plus_messages {raw_hits} text_files {len(a.text)} text_hits {txt_hits} vault_hits {vh}")
+    if hit_cells or bad_vals or raw_hits or txt_hits or vh:
         sys.exit(1)
 
 
@@ -321,6 +508,7 @@ def main() -> None:
     c.add_argument("--vault", default="~/org")
     c.add_argument("--text", action="append", default=[])
     c.add_argument("--ui", action="append", default=[])
+    c.add_argument("--dst-vault", default=None, help="the invented vault written by scrub; checked too")
     a = ap.parse_args()
     {"scrub": main_scrub, "check": main_check}[a.cmd](a)
 
