@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import tempfile
 from pathlib import Path
 
@@ -16,13 +17,30 @@ DEFAULT_PORT = 8791
 MODEL = "seat"
 
 
+def _private_dir(dest: Path) -> Path:
+    """An absolute directory that is ours alone: created 0700, or an existing one that is a real
+    directory (not a link) owned by this user and closed to others. Files in it are replaced, never
+    written through a link."""
+    dest = Path(os.path.abspath(dest))
+    dest.mkdir(parents=True, exist_ok=True, mode=0o700)
+    st = os.lstat(dest)
+    if os.path.islink(dest) or st.st_uid != os.getuid() or st.st_mode & 0o022:
+        raise SystemExit(f"tix seat: {dest} is not a private directory of yours; pick another --dir")
+    return dest
+
+
+def _put(path: Path, text: str) -> None:
+    if path.is_symlink():
+        path.unlink()
+    path.write_text(text)
+
+
 def default_dir() -> Path:
     return Path(tempfile.gettempdir()) / f"tix-seat-pi-{os.getuid()}"
 
 
 def write(dest: Path, port: int = DEFAULT_PORT, model: str = MODEL) -> dict:
-    dest = Path(dest)
-    dest.mkdir(parents=True, exist_ok=True, mode=0o700)
+    dest = _private_dir(dest)
     models = {"providers": {"seat": {
         "baseUrl": f"http://127.0.0.1:{port}/v1",
         "api": "openai-completions",
@@ -33,10 +51,10 @@ def write(dest: Path, port: int = DEFAULT_PORT, model: str = MODEL) -> dict:
                     "input": ["text"], "contextWindow": 200000, "maxTokens": 16000,
                     "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}],
     }}}
-    (dest / "models.json").write_text(json.dumps(models, indent=2) + "\n")
+    _put(dest / "models.json", json.dumps(models, indent=2) + "\n")
     settings = {"defaultProvider": "seat", "defaultModel": model, "quietStartup": True}
-    (dest / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
-    cmd = (f"PI_CODING_AGENT_DIR={dest} PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 "
+    _put(dest / "settings.json", json.dumps(settings, indent=2) + "\n")
+    cmd = (f"PI_CODING_AGENT_DIR={shlex.quote(str(dest))} PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 "
            f"pi --provider seat --model {model}")
     return {"dir": str(dest), "port": port, "command": cmd}
 
@@ -57,8 +75,7 @@ def codex_default_dir() -> Path:
 def write_codex(dest: Path, port: int = DEFAULT_PORT, model: str = CODEX_MODEL) -> dict:
     """Write a CODEX_HOME whose only provider is the seat server. No auth.json, so the real
     login is never used; sandbox and approval settings are left at Codex's own defaults."""
-    dest = Path(dest)
-    dest.mkdir(parents=True, exist_ok=True, mode=0o700)
+    dest = _private_dir(dest)
     toml = f'''# written by `tix seat codex-config`; nothing here is a real credential
 model = "{model}"
 model_provider = "seat"
@@ -79,8 +96,8 @@ wire_api = "responses"
 # backstop if it ever cannot (Codex's default is 5 minutes of silence)
 stream_idle_timeout_ms = 3600000
 '''
-    (dest / "config.toml").write_text(toml)
-    env = f"CODEX_HOME={dest} SEAT_API_KEY=seat-dummy-key"
+    _put(dest / "config.toml", toml)
+    env = f"CODEX_HOME={shlex.quote(str(dest))} SEAT_API_KEY=seat-dummy-key"
     return {"dir": str(dest), "port": port, "model": model,
             "interactive": f"{env} codex",
             "exec": f'{env} codex exec --skip-git-repo-check "your prompt" </dev/null'}

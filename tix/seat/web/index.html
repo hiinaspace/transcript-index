@@ -255,6 +255,7 @@ async function poll() {
   for (;;) {
     try {
       const j = await api(`/api/turns?since=${S.version}&wait=25`);
+      if (S.boot && j.boot !== S.boot) { location.reload(); return; }   // the server restarted: turn ids start over
       $("#conn").hidden = true;
       if (j.version !== S.version) { S.version = j.version; await onTurns(j.turns); }
     } catch {
@@ -296,10 +297,10 @@ async function select(id, user) {
   renderTimeline();
   const t = await getDetail(id);
   if (S.sel !== id) return;
-  const key = id + ":" + t.state + ":" + t.phase + ":" + S.raw + ":" + S.view;
+  const key = id + ":" + t.state + ":" + t.phase + ":" + (t.upstream ? "u" : "-") + ":" + S.raw + ":" + S.view;
   if (shown && shown.key === key) { if (t.phase === "streaming") renderLive(t); return; }
   const sameTurn = shown && shown.id === id;
-  const ckey = id + ":" + t.state + ":" + t.phase;
+  const ckey = id + ":" + t.state + ":" + t.phase + ":" + (t.upstream ? "u" : "-");
   const newComposer = !shown || shown.ckey !== ckey;
   shown = { id, key, ckey };
   renderMain(t, !sameTurn || user);
@@ -546,6 +547,7 @@ function field(c, k, sc, req, save) {
 }
 let composerCtx = null;
 function renderComposer(t) {
+  composerCtx = null;       // the Ctrl+Enter shortcut belongs to the composer on screen, set by renderManual below
   if (t.state === "waiting" && S.info && S.info.upstream && !draftFor(t.id).manual) return renderUpstream(t);
   renderManual(t);
 }
@@ -648,7 +650,7 @@ function renderManual(t) {
       h("button", { onclick: () => { d.text = d.text ? d.text + "\nDone." : "Done."; rerender(); } }, "done")),
     h("div", { class: "sendrow" },
       h("label", {}, "Finish ", h("select", { onchange: (e) => { d.finish = e.target.value; save(); refreshBtn(); } },
-        [["auto", "auto"], ["stop", "stop"], ["tool_calls", "tool_calls"], ["length", "length"], ["content_filter", "content_filter"], ["http429", "fail: HTTP 429"], ["http500", "fail: HTTP 500"]]
+        [["auto", "auto"], ["stop", "stop"], ["tool_calls", "tool_calls"], ["length", "length"], ["content_filter", "content_filter"], ["http429", "fail: error 429 (an in-stream event when streaming)"], ["http500", "fail: error 500 (an in-stream event when streaming)"]]
           .map(([v, l]) => h("option", { value: v, selected: d.finish === v }, l)))),
       h("label", {}, "Speed ", h("select", { onchange: (e) => { d.speed = e.target.value; save(); } },
         [["0", "instant"], ["15", "typed, fast"], ["80", "typed, slow"]].map(([v, l]) => h("option", { value: v, selected: d.speed === v }, l)))),
@@ -689,7 +691,9 @@ function editBox(t, d, err, label) {
 }
 function replyForm(t, d, err) {
   const m = t.model_reply;
-  if (!d.reply) { d.reply = { text: m.text || "", calls: (m.tool_calls || []).map((c) => ({ ...c, arguments: typeof c.arguments === "string" ? c.arguments : pretty(c.arguments) })) }; d.orig = JSON.stringify(d.reply); saveDrafts(); }
+  const mkey = JSON.stringify(m);
+  if (d.mkey !== mkey) d.reply = null;     // a resend produces a new reply for the same turn: never keep the first one's draft
+  if (!d.reply) { d.mkey = mkey; d.reply = { text: m.text || "", calls: (m.tool_calls || []).map((c) => ({ ...c, arguments: typeof c.arguments === "string" ? c.arguments : pretty(c.arguments) })) }; d.orig = JSON.stringify(d.reply); saveDrafts(); }
   const dirty = () => JSON.stringify(d.reply) !== d.orig;
   const rel = h("button", { class: "primary", onclick: (e) => {
     if (!dirty()) return act(t.id, "release", {}, e.target, err);
@@ -714,6 +718,7 @@ function replyForm(t, d, err) {
 }
 function renderUpstream(t) {
   const host = $("#composer"), d = draftFor(t.id), u = t.upstream;
+  if (!u) { setKids(host, h("div", { class: "ch2" }, h("span", { class: "dot waiting" }), h("h2", {}, `Turn #${t.id}`)), h("div", { class: "muted" }, "Looking up the upstream model...")); return; }
   const err = h("div", { class: "warn" });
   const head = (label) => h("div", { class: "ch2" }, h("span", { class: "dot waiting" }), h("h2", {}, label));
   const target = h("div", { class: "muted" }, `${u.url} · model ${u.model}`);
