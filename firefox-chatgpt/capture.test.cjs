@@ -95,3 +95,49 @@ test("loads host rules and reports the save result or host error", async () => {
   await context.saveChat();
   assert.match(status.textContent, /^Save failed.*No such native application/);
 });
+
+test("sweeps virtual windows from the top, deduplicates and restores the scroll position", async () => {
+  const scroller = {
+    scrollTop: 500,
+    scrollHeight: 800,
+    clientHeight: 200,
+    isConnected: true,
+    innerText: "",
+    getClientRects: () => [1],
+    closest: () => null,
+    scrollTo({top}) { this.scrollTop = Math.max(0, Math.min(600, top)); },
+    querySelectorAll(selector) {
+      return windows.filter(({top, role}) =>
+        selector === "." + role && top < this.scrollTop + 200 && top + 180 > this.scrollTop
+      ).map(({node}) => node);
+    },
+  };
+  const windows = ["user", "assistant", "user", "assistant"].map((role, order) => {
+    const node = element("Message " + order, {order});
+    node.textContent = node.innerText;
+    node.closest = selector => selector === "main" ? scroller : selector.includes("data-message-id") ? node : null;
+    node.getAttribute = name => name === "data-message-id" ? String(order) : null;
+    return {role, node, top: order * 200};
+  });
+  const context = {
+    document: {
+      title: "Virtual fixture",
+      querySelectorAll: selector => selector === ".thread-scroll-container" ? [scroller] : [],
+    },
+    getComputedStyle: () => ({display: "block"}),
+    location: {origin: "https://chatgpt.com", pathname: "/c/" + id},
+    Node: {DOCUMENT_POSITION_PRECEDING: 2},
+    window: {addEventListener() {}},
+    setTimeout: fn => queueMicrotask(fn),
+    performance,
+  };
+  vm.createContext(context);
+  vm.runInContext(source, context);
+  const capture = await context.captureConversation(rules, true);
+  assert.deepEqual(Array.from(capture.messages, message => message.text), windows.map(({node}) => node.textContent));
+  assert.equal(scroller.scrollTop, 500);
+
+  windows[0].node.getAttribute = () => null;
+  await assert.rejects(context.captureConversation(rules, true), /verify the whole chat/);
+  assert.equal(scroller.scrollTop, 500);
+});
