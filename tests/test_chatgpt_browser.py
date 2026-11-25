@@ -56,11 +56,16 @@ def test_browser_snapshot_visible_in_tix_and_preserves_export(tmp_path):
         "title": "Fixture",
         "messages": [
             {"role": "user", "text": "my distinctive question"},
-            {"role": "assistant", "text": "a" * 21000 + "\noriginal reply tail"},
+            {
+                "role": "assistant",
+                "text": "a" * 21000 + "\noriginal reply tail\n\nLinks:\n"
+                "- Paper — https://example.org/unique-citation-destination",
+            },
         ],
     }
     assert native_save(database, payload) == {"ok": True, "messages": 2}
     assert "1 sessions match" in search(database, "original reply tail")
+    assert "1 sessions match" in search(database, "unique citation destination")
     assert "1 sessions match" in search(database, "my distinctive question", "--owner")
     assert "0 sessions match" in search(database, "original reply tail", "--owner")
 

@@ -11,20 +11,22 @@ const rules = {
           {role: "assistant", selector: ".assistant", body: ".prose"}],
 };
 
-function element(text, {hidden = false, order = 0} = {}) {
+function element(text, {hidden = false, order = 0, links = []} = {}) {
   return {
     innerText: text,
     closest: selector => selector === "main",
     getClientRects: () => hidden ? [] : [1],
-    matches: () => true,
+    matches: selector => selector !== "a[href]",
+    querySelectorAll: selector => selector === "a[href]" ? links : [],
     contains(candidate) { return candidate === this; },
     compareDocumentPosition: other => order < other.order ? 4 : 2,
     order,
   };
 }
 
-function fixture(path, {streaming = false, origin = "https://chatgpt.com"} = {}) {
+function fixture(path, {streaming = false, origin = "https://chatgpt.com", links = []} = {}) {
   const context = {
+    URL,
     document: {
       title: "Fixture",
       querySelectorAll: selector => ({
@@ -34,7 +36,7 @@ function fixture(path, {streaming = false, origin = "https://chatgpt.com"} = {})
           element("Where did we discuss this?", {order: 1}),
           element("Follow-up question", {order: 3}),
         ],
-        ".assistant": [element("a".repeat(21000) + "\nDistinguishing end phrase", {order: 2})],
+        ".assistant": [element("a".repeat(21000) + "\nDistinguishing end phrase", {order: 2, links})],
       })[selector],
     },
     getComputedStyle: () => ({display: "block"}),
@@ -140,4 +142,14 @@ test("sweeps virtual windows from the top, deduplicates and restores the scroll 
   windows[0].node.getAttribute = () => null;
   await assert.rejects(context.captureConversation(rules, true), /verify the whole chat/);
   assert.equal(scroller.scrollTop, 500);
+});
+
+
+test("keeps rendered citation URLs once under their own message", () => {
+  const citation = Object.assign(element("Research\nsource"), {href: "https://example.org/paper?q=1"});
+  const hidden = Object.assign(element("Hidden", {hidden: true}), {href: "https://example.org/hidden"});
+  const script = Object.assign(element("Invalid"), {href: "javascript:void(0)"});
+  const capture = fixture("/c/" + id, {links: [citation, citation, hidden, script]})();
+  assert.match(capture.messages[1].text, /Distinguishing end phrase\n\nLinks:\n- Research source — https:\/\/example.org\/paper\?q=1$/);
+  assert.doesNotMatch(capture.messages[0].text, /example.org/);
 });

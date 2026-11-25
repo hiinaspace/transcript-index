@@ -13,6 +13,7 @@ import re
 import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .model import Msg, Session, Usage, typed
 from .wake import turn_kind
@@ -579,6 +580,46 @@ def chatgpt_current_branch(conv: dict) -> list[dict]:
     return out[::-1]
 
 
+def _chatgpt_cited_links(text: str, metadata: dict) -> str:
+    """Preserve citation URLs attached to the rendered answer in a ZIP export."""
+    links: dict[str, str] = {}
+    link_fields = {
+        "grouped_webpages": "items",
+        "grouped_webpages_model_predicted_fallback": "items",
+        "nav_list": "items",
+        "sources_footnote": "sources",
+    }
+    for reference in metadata.get("content_references") or []:
+        if not isinstance(reference, dict):
+            continue
+        field = link_fields.get(reference.get("type"))
+        if not field:
+            continue
+        for item in reference.get(field) or []:
+            if not isinstance(item, dict):
+                continue
+            url = item.get("url")
+            if not isinstance(url, str) or any(c.isspace() for c in url) or url in text:
+                continue
+            try:
+                parsed = urlsplit(url)
+                if (
+                    parsed.scheme not in ("https", "http")
+                    or not parsed.hostname
+                    or parsed.username is not None
+                ):
+                    continue
+            except ValueError:
+                continue
+            label = item.get("title") or item.get("attribution")
+            if not links.get(url):
+                links[url] = " ".join(label.split()) if isinstance(label, str) else ""
+    if not links:
+        return text
+    lines = [f"- {label} — {url}" if label else f"- {url}" for url, label in links.items()]
+    return text + "\n\nLinks:\n" + "\n".join(lines)
+
+
 def parse_chatgpt_conversations(path: str) -> Iterator[Session]:
     with open(path, encoding="utf-8") as f:
         convs = json.load(f)
@@ -613,6 +654,8 @@ def parse_chatgpt_conversations(path: str) -> Iterator[Session]:
                 if role == "tool":
                     s.add(Msg(ts, "tool", "tool_result", txt))
                 elif role in ("user", "assistant"):
+                    if role == "assistant":
+                        txt = _chatgpt_cited_links(txt, md)
                     s.add(Msg(ts, role, "text", txt, model, owner=role == "user"))
             elif ctype == "thoughts":
                 txt = "\n\n".join(

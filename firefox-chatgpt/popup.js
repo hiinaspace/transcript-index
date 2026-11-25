@@ -26,6 +26,27 @@ function captureConversation(rules, sweep = false) {
     return !!range.getClientRects().length;
   }
 
+  function collectLinks(parts) {
+    const links = new Map();
+    for (const part of parts) {
+      const anchors = [...part.querySelectorAll("a[href]")];
+      if (part.matches("a[href]")) anchors.unshift(part);
+      for (const anchor of anchors) {
+        if (!rendered(anchor)) continue;
+        let url;
+        try {
+          url = new URL(anchor.href);
+        } catch {
+          continue;
+        }
+        if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) continue;
+        const label = anchor.innerText.trim().replace(/\s+/g, " ");
+        if (!links.get(url.href)) links.set(url.href, label);
+      }
+    }
+    return links;
+  }
+
   function snapshot(scope = document) {
     const messages = [];
     const counts = [];
@@ -39,18 +60,18 @@ function captureConversation(rules, sweep = false) {
         const visible = bodies.filter(rendered);
         const parts = !bodies.length && rendered(node) ? [node] : visible;
         const fresh = parts.filter(part => !picked.some(previous => previous.contains(part)));
-        const text = fresh.filter(part => !fresh.some(other => other !== part && other.contains(part)))
-          .map(part => {
-            // ChatGPT clips long prompts with CSS and adds a Show more button.
-            // The bubble still contains the whole prompt in its text nodes.
-            if (sweep && role === "user" && part.matches('[data-user-message-bubble="true"], .whitespace-pre-wrap')) {
-              return part.textContent.trim();
-            }
-            return part.innerText.trim();
-          }).filter(Boolean).join("\n\n");
+        const distinct = fresh.filter(part => !fresh.some(other => other !== part && other.contains(part)));
+        const text = distinct.map(part => {
+          // ChatGPT clips long prompts with CSS and adds a Show more button.
+          // The bubble still contains the whole prompt in its text nodes.
+          if (sweep && role === "user" && part.matches('[data-user-message-bubble="true"], .whitespace-pre-wrap')) {
+            return part.textContent.trim();
+          }
+          return part.innerText.trim();
+        }).filter(Boolean).join("\n\n");
         if (text) {
           picked.push(...fresh);
-          messages.push({node, role, text});
+          messages.push({node, role, text, links: collectLinks(distinct)});
         }
       }
       counts.push(`${role} ${picked.length}/${candidates.length}`);
@@ -67,7 +88,11 @@ function captureConversation(rules, sweep = false) {
       version: 1,
       id: match[1],
       title: document.title,
-      messages: messages.map(({role, text}) => ({role, text})),
+      messages: messages.map(({role, text, links}) => {
+        const entries = [...links].filter(([url]) => !text.includes(url));
+        const list = entries.map(([url, label]) => label ? `- ${label} — ${url}` : `- ${url}`);
+        return {role, text: list.length ? text + "\n\nLinks:\n" + list.join("\n") : text};
+      }),
     };
   }
 
@@ -155,8 +180,13 @@ function captureConversation(rules, sweep = false) {
             if (!old) appended = true;
             seen.add(key);
           }
-          if (!old || message.text.length > old.text.length) {
-            messages.set(key, {role: message.role, text: message.text});
+          if (old) {
+            if (message.text.length > old.text.length) old.text = message.text;
+            for (const [url, label] of message.links) {
+              if (!old.links.get(url)) old.links.set(url, label);
+            }
+          } else {
+            messages.set(key, {role: message.role, text: message.text, links: message.links});
           }
         }
         stalled = now <= position + 1 ? stalled + 1 : 0;

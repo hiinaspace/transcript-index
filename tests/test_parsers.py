@@ -109,3 +109,26 @@ def test_parse_reset():
 
     d = parse_reset("Nov 11, 1:59am (America/Denver)", dt.datetime(2026, 11, 7, tzinfo=dt.UTC))
     assert d == dt.datetime(2026, 11, 11, 8, 59, tzinfo=dt.UTC)
+
+
+def test_chatgpt_export_keeps_cited_links_on_the_answer(tmp_path):
+    import json
+
+    paper = "https://example.org/paper"
+    second = "https://example.com/second"
+    message = {
+        "author": {"role": "assistant"},
+        "content": {"content_type": "text", "parts": ["Rendered answer"]},
+        "metadata": {
+            "content_references": [
+                {"type": "grouped_webpages", "items": [{"url": paper, "title": "Paper"}]},
+                {"type": "sources_footnote", "sources": [{"url": paper}, {"url": second}]},
+            ],
+            "search_result_groups": [{"entries": [{"url": "https://example.org/uncited"}]}],
+        },
+    }
+    raw = [{"id": "abc", "current_node": "reply", "mapping": {"reply": {"message": message}}}]
+    path = tmp_path / "conversations.json"
+    path.write_text(json.dumps(raw))
+    [session] = sources.parse_chatgpt_conversations(str(path))
+    assert session.msgs[0].text == f"Rendered answer\n\nLinks:\n- Paper — {paper}\n- {second}"

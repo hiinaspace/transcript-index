@@ -73,10 +73,13 @@ The add-on reads the helper's capture rules on each click, so selector-only
 updates to the helper take effect without reloading Firefox.
 On ChatGPT’s scrollable transcript, it loads older messages, then scrolls
 forward and collects mounted turns until it reaches the bottom. Keep the popup
-open while it runs. Attachment bytes, other branches, and original message
-timestamps require the official export. The browser snapshot
-uses its save time and lives in a separate row from any ZIP import of the same
-chat. Keep the SQLite store backed up to retain browser-only snapshots.
+open while it runs. Visible web links, including citations with a link in the
+message body, are listed under the message in tix. Sources that only appear in
+a separately opened panel are outside the capture. The official export is the
+source for attachment bytes, other branches, and original message timestamps.
+The browser snapshot uses its save time and lives in a separate row from any
+ZIP import of the same chat. Keep the SQLite store backed up to retain browser
+snapshots.
 
 1. From your permanent checkout, run `uv run python -m tix.chatgpt_browser --install`.
    This registers a per-user Firefox helper that runs from this checkout.
