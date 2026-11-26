@@ -58,7 +58,7 @@ def read_request(stream: BinaryIO) -> dict:
     if len(payload) != size:
         raise ValueError("Incomplete capture.")
     data = json.loads(payload)
-    if not isinstance(data, dict) or data.get("version") != 1:
+    if not isinstance(data, dict) or data.get("version") not in (1, 2):
         raise ValueError("Unsupported capture format.")
     return data
 
@@ -96,6 +96,64 @@ def parse_capture(data: dict) -> Session:
     return session
 
 
+def capture_evidence(data: dict, session: Session) -> tuple[str, str] | None:
+    if data["version"] == 1:
+        return None
+    coverage = data.get("coverage")
+    if coverage not in ("swept", "visible-only"):
+        raise ValueError("Invalid capture coverage.")
+    ids = []
+    seen = set()
+    for message in data["messages"]:
+        if not message["text"].strip():
+            continue
+        native_id = message.get("id")
+        if native_id is not None and (
+            not isinstance(native_id, str) or not native_id or len(native_id) > 256
+        ):
+            raise ValueError("Invalid capture turn identifier.")
+        key = (message["role"], native_id)
+        if coverage == "swept" and (native_id is None or key in seen):
+            raise ValueError("The scan has missing or duplicate turn identifiers.")
+        seen.add(key)
+        ids.append(native_id)
+    if len(ids) != len(session.msgs):
+        raise ValueError("Capture evidence does not match the saved turns.")
+    return coverage, json.dumps(ids)
+
+
+def store_capture(con: sqlite3.Connection, data: dict, session: Session) -> dict:
+    evidence = capture_evidence(data, session)
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS chatgpt_browser_captures(
+               sid TEXT PRIMARY KEY, coverage TEXT NOT NULL, message_ids TEXT NOT NULL
+           )"""
+    )
+    previous = con.execute(
+        "SELECT role, text FROM messages WHERE sid=? ORDER BY seq", (session.sid,)
+    ).fetchall()
+    current = [(msg.role, msg.text) for msg in session.msgs]
+    prior = con.execute(
+        "SELECT coverage FROM chatgpt_browser_captures WHERE sid=?", (session.sid,)
+    ).fetchone()
+    unchanged = [tuple(row) for row in previous] == current
+    if not unchanged and (
+        len(previous) > len(current)
+        or (prior and prior[0] == "swept" and (not evidence or evidence[0] != "swept"))
+    ):
+        return {"ok": True, "messages": len(previous), "kept": True}
+
+    if not unchanged:
+        write(con, session)
+        con.execute("DELETE FROM chatgpt_browser_captures WHERE sid=?", (session.sid,))
+    if evidence and (not unchanged or not prior or prior[0] != "swept" or evidence[0] == "swept"):
+        con.execute(
+            "INSERT OR REPLACE INTO chatgpt_browser_captures VALUES (?,?,?)",
+            (session.sid, *evidence),
+        )
+    return {"ok": True, "messages": len(session.msgs)}
+
+
 def serve(path: str | Path, input_stream: BinaryIO, output_stream: BinaryIO) -> None:
     try:
         request = read_request(input_stream)
@@ -105,13 +163,7 @@ def serve(path: str | Path, input_stream: BinaryIO, output_stream: BinaryIO) -> 
             session = parse_capture(request)
             with closing(db.connect(path)) as con, con:
                 con.execute("BEGIN IMMEDIATE")
-                previous = con.execute(
-                    "SELECT role, text FROM messages WHERE sid=? ORDER BY seq", (session.sid,)
-                ).fetchall()
-                current = [(msg.role, msg.text) for msg in session.msgs]
-                if [tuple(row) for row in previous] != current:
-                    write(con, session)
-            result = {"ok": True, "messages": len(session.msgs)}
+                result = store_capture(con, request, session)
     except ValueError, RecursionError:
         result = {"ok": False, "error": "Firefox sent an invalid or oversized capture."}
     except OSError, sqlite3.Error:

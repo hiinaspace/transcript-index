@@ -1,9 +1,10 @@
 {
   "manifest_version": 3,
   "name": "Save ChatGPT to tix",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Save the open ChatGPT conversation to the local tix transcript index.",
-  "permissions": ["activeTab", "scripting", "nativeMessaging"],
+  "permissions": ["activeTab", "scripting", "nativeMessaging", "storage"],
+  "optional_host_permissions": ["https://chatgpt.com/*"],
   "action": {"default_title": "Save ChatGPT to tix", "default_popup": "popup.html"},
   "commands": {"_execute_action": {"description": "Save ChatGPT to tix"}},
   "browser_specific_settings": {

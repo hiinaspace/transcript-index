@@ -95,3 +95,13 @@ snapshots.
 On Firefox Snap, the browser must be able to reach the host's Native Messaging
 portal or proxy. A **No such native application** or **Permission denied**
 tooltip can indicate a missing registration or portal approval.
+
+A save reports whether Firefox scanned from top to bottom or read only the
+visible turns. The local helper records the scan method and message IDs in
+`chatgpt_browser_captures`. A smaller save leaves the earlier snapshot in place.
+
+To save a batch, open the ChatGPT history sidebar and choose **Sync recent
+chats** from the toolbar popup. Firefox asks for access to chatgpt.com the
+first time. The sync page takes up to 20 visible history entries and reads
+them in a separate tab. Keep the sync page open while it runs. Reopen it from
+ChatGPT and choose **Resume or retry missing chats** to skip completed entries.

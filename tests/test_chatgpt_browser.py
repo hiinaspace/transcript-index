@@ -88,3 +88,41 @@ def test_capture_rules_request_does_not_open_the_database(tmp_path):
     assert reply["ok"]
     assert {rule["role"] for rule in reply["rules"]["turns"]} == {"user", "assistant"}
     assert not database.exists()
+
+
+def test_native_host_retains_sweep_ids_and_keeps_more_complete_snapshot(tmp_path):
+    database = tmp_path / "test.db"
+    messages = [
+        {"id": "turn-one", "role": "user", "text": "original question"},
+        {"id": "turn-two", "role": "assistant", "text": "answer before retry"},
+    ]
+    payload = {
+        "version": 2,
+        "id": CID,
+        "title": "Sweep",
+        "coverage": "swept",
+        "messages": messages,
+    }
+    assert native_save(database, payload) == {"ok": True, "messages": 2}
+    partial = {
+        **payload,
+        "coverage": "visible-only",
+        "messages": [
+            {"id": None, "role": "user", "text": "partial question"},
+            {"id": None, "role": "assistant", "text": "partial answer"},
+        ],
+    }
+    assert native_save(database, partial) == {"ok": True, "messages": 2, "kept": True}
+    assert native_save(database, {**payload, "messages": messages[:1]})["kept"]
+    assert not native_save(database, {**payload, "messages": partial["messages"]})["ok"]
+
+    messages[1].update(id="turn-three", text="regenerated answer after retry")
+    assert native_save(database, payload)["ok"]
+    assert "1 sessions match" in search(database, "regenerated answer after retry")
+    assert "0 sessions match" in search(database, "partial answer")
+    with db.connect(database, readonly=True) as con:
+        capture = con.execute(
+            "SELECT coverage,message_ids FROM chatgpt_browser_captures"
+        ).fetchone()
+        assert capture["coverage"] == "swept"
+        assert json.loads(capture["message_ids"]) == ["turn-one", "turn-three"]

@@ -7,10 +7,13 @@
     :root { color-scheme: light dark; }
     body { width: 250px; margin: 12px; font: menu; }
     p { margin: 0; overflow-wrap: anywhere; }
+    button { margin-top: 10px; }
   </style>
+  <script defer src="capture.js"></script>
   <script defer src="popup.js"></script>
 </head>
 <body>
   <p id="status" role="status">Reading this chat…</p>
+  <button id="sync" type="button">Sync recent chats</button>
 </body>
 </html>

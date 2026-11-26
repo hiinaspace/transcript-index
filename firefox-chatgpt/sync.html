@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Sync recent ChatGPT chats</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { margin: 2rem auto; padding-inline: 1rem; max-width: 42rem; font: menu; }
+    li { margin-block: .4rem; overflow-wrap: anywhere; }
+  </style>
+  <script defer src="capture.js"></script>
+  <script defer src="sync.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Sync recent ChatGPT chats</h1>
+    <p id="progress" role="status"></p>
+    <button id="run" type="button">Sync visible history</button>
+    <button id="restart" type="button" hidden>Start a new batch</button>
+    <ol id="chats"></ol>
+  </main>
+</body>
+</html>
