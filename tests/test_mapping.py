@@ -12,11 +12,12 @@ def norm(s):
 ALIASES = {"alpha": "alpha", "beta-sim": "beta", "prim": "gamma", "org": "org-system"}
 
 
-def test_canon_rewrites_other_hosts_homes():
-    assert M.canon("/home/c/org/x.md", "/home/s") == "/home/s/org/x.md"
-    assert M.canon("/home/claude/code/a", "/home/s") == "/home/s/code/a"
-    assert M.canon("/home/s/code/a", "/home/c") == "/home/c/code/a"
-    assert M.canon("/tmp/x", "/home/s") == "/tmp/x"
+def test_canon_rewrites_other_hosts_homes(monkeypatch):
+    monkeypatch.setattr(M, "HOME_ALIASES", ("/home/agent/", "/home/a/", "/home/alice/"))
+    assert M.canon("/home/a/notes/x.md", "/home/alice") == "/home/alice/notes/x.md"
+    assert M.canon("/home/agent/code/a", "/home/alice") == "/home/alice/code/a"
+    assert M.canon("/home/alice/code/a", "/home/a") == "/home/a/code/a"
+    assert M.canon("/tmp/x", "/home/alice") == "/tmp/x"
 
 
 def test_dir_project_exact_prefix_and_parent():

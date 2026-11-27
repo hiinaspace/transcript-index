@@ -1,7 +1,9 @@
 # transcript-index
 
-A private index of S's AI conversations on one host, kept in one SQLite file with FTS5 search:
-Claude Code, Codex CLI, claude.ai with Duet, ChatGPT, and the retired agentsview archive.
+A local index of one person's AI conversations, kept in one SQLite file with FTS5 search:
+Claude Code, Codex CLI, claude.ai (including Duet), ChatGPT, and an older agentsview archive.
+It was written for its author's own machines, so "S" below means the person whose transcripts
+these are, and some features (project mapping, rooms) expect a notes vault laid out like theirs.
 It is stdlib-only and needs Python 3.14+ (for `compression.zstd`).
 
 **The data never leaves the host.** It lives in `data/` (gitignored):
@@ -335,6 +337,10 @@ Some text never counts. ChatGPT group chats label every message `user`, so autho
 
 `tix ingest` re-runs the mapping each time from `~/org/tools/activity.py`'s `Mapper`. It looks at the session's cwd and touched paths first, then the agentsview project label, then project names S mentions in his own messages.
 
+Paths under your home directory count as touched paths. If other machines keep the same tree under a
+different home, list those homes in `TIX_HOME_ALIASES` (colon-separated, e.g. `/home/alice:/home/a`)
+and their paths are rewritten to this host's.
+
 ## Time accounting (`tix util`)
 
 The `spans` table holds timed intervals per thread (a session or a subagent session), written by
@@ -491,3 +497,7 @@ lane (inference slices named by model, tool slices by tool name, waits in cats `
 `wait_background`, `wait_other`) plus `<thread> ∥2`, `∥3`... lanes where slices overlap, and
 `<thread> bg` lanes for background jobs. Flow arrows link an Agent/Task call to the child's lane, and a
 `C` counter per root plots threads in `inference` and in a tool. Args carry span details, never text.
+
+## Licence
+
+Released into the public domain under the Unlicense; see `UNLICENSE`.

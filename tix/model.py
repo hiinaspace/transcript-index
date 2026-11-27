@@ -3,12 +3,24 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 from collections import Counter
 from dataclasses import dataclass, field
+from pathlib import Path
 
-PATH_RE = re.compile(r"/home/s/[^\s\"'\\<>)`;|,]+")
+# Home directories of other hosts that hold the same tree as this one, colon-separated
+# (e.g. TIX_HOME_ALIASES=/home/alice:/home/a). Paths under them count as this host's.
+HOME_ALIASES = tuple(
+    dict.fromkeys(
+        h.rstrip("/") + "/"
+        for h in os.environ.get("TIX_HOME_ALIASES", "").split(":")
+        if h.strip("/")
+    )
+)
+HOME_PREFIXES = tuple(dict.fromkeys((str(Path.home()).rstrip("/") + "/", *HOME_ALIASES)))
+PATH_RE = re.compile("(?:" + "|".join(map(re.escape, HOME_PREFIXES)) + r")[^\s\"'\\<>)`;|,]+")
 
 TOOL_RESULT_MAX = 4000
 TOOL_USE_MAX = 8000

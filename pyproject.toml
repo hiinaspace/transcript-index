@@ -1,7 +1,8 @@
 [project]
 name = "transcript-index"
 version = "0.1.0"
-description = "Private local index of S's Claude, Codex and ChatGPT transcripts"
+description = "Local index of Claude, Codex and ChatGPT transcripts"
+license = "Unlicense"
 readme = "README.md"
 requires-python = ">=3.14"
 authors = [{ name = "Hiina", email = "hiina@hiina.space" }]

@@ -15,6 +15,8 @@ import sqlite3
 from collections import Counter
 from pathlib import Path
 
+from .model import HOME_ALIASES
+
 VAULT = Path(os.environ.get("TIX_VAULT", Path.home() / "org"))
 
 
@@ -59,9 +61,6 @@ def _projects(A):
             "repos": [r for r in repos if A.norm(r) not in claimed],
         }
     return projects
-
-
-HOME_ALIASES = ("/home/claude/", "/home/c/", "/home/s/")  # the same tree on S's other hosts
 
 
 def canon(path: str, home: str | None = None) -> str:

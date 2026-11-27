@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 from tix import db, sources
 from tix.model import Msg, Session, write
@@ -18,6 +19,9 @@ def test_chatgpt_walks_current_branch_only():
     assert [id(n) for n in nodes] == [id(conv["mapping"][k]) for k in ("root", "u1", "c2")]
 
 
+HOME = str(Path.home()).rstrip("/")
+
+
 def _line(**d):
     return json.dumps(d) + "\n"
 
@@ -29,7 +33,7 @@ def test_claude_code_usage_dedup_and_owner(tmp_path):
         _line(
             type="user",
             sessionId="S1",
-            cwd="/home/s/org",
+            cwd=f"{HOME}/notes",
             entrypoint="cli",
             timestamp="2026-11-01T00:00:00Z",
             message={"content": "find the pgrep thing"},
@@ -52,7 +56,7 @@ def test_claude_code_usage_dedup_and_owner(tmp_path):
                     {
                         "type": "tool_use",
                         "name": "Bash",
-                        "input": {"command": "cat /home/s/org/x.md"},
+                        "input": {"command": f"cat {HOME}/notes/x.md"},
                     }
                 ],
             },
@@ -71,7 +75,7 @@ def test_claude_code_usage_dedup_and_owner(tmp_path):
     assert list(s.usage) == ["anthropic:msg_1"]  # two streamed lines, one response
     assert s.usage["anthropic:msg_1"].effort == "high"
     assert [m.text for m in s.msgs if m.owner] == ["find the pgrep thing"]
-    assert s.paths["/home/s/org/x.md"] == 1
+    assert s.paths[f"{HOME}/notes/x.md"] == 1
 
 
 def test_export_append_only(tmp_path):
