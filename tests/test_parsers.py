@@ -181,3 +181,37 @@ def test_search_modes(tmp_path, capsys):
         cli.main(["--db", dbp, "search", "mech", "--project", "p", "--recent"])
     with pytest.raises(SystemExit):
         cli.main(["--db", dbp, "context", "x:phrase", "9"])
+
+
+def test_claude_code_remote_control_keeps_stamped_owner(tmp_path):
+    # Remote Control runs under an SDK entrypoint; only messages stamped origin=human are S's.
+    lines = [
+        _line(
+            type="user",
+            sessionId="R1",
+            cwd=f"{HOME}/notes",
+            entrypoint="sdk-cli",
+            timestamp="2026-12-01T00:00:00Z",
+            origin={"kind": "human"},
+            message={"content": "typed from the phone"},
+        ),
+        _line(
+            type="user",
+            sessionId="R1",
+            cwd=f"{HOME}/notes",
+            entrypoint="sdk-cli",
+            timestamp="2026-12-01T00:00:05Z",
+            message={"content": "programmatic follow-up"},
+        ),
+    ]
+    p = tmp_path / "R1.jsonl"
+    p.write_text("\n".join(lines))
+    s = sources.parse_claude_code(str(p))
+    assert s is not None
+    assert s.kind == "remote-control"
+    assert [m.text for m in s.msgs if m.owner] == ["typed from the phone"]
+    p2 = tmp_path / "R2.jsonl"
+    p2.write_text(lines[1].replace("R1", "R2"))
+    s2 = sources.parse_claude_code(str(p2))
+    assert s2 is not None
+    assert s2.kind == "sdk" and not any(m.owner for m in s2.msgs)

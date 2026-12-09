@@ -45,7 +45,9 @@ def test_worktree_parents(tmp_path):
 
 def test_report_links_needs_one_owner(tmp_path):
     (tmp_path / "projects" / "alpha").mkdir(parents=True)
-    (tmp_path / "projects" / "alpha.md").write_text("see reports/r-one/report.md and reports/shared")
+    (tmp_path / "projects" / "alpha.md").write_text(
+        "see reports/r-one/report.md and reports/shared"
+    )
     (tmp_path / "projects" / "alpha" / "history.md").write_text("[x](../reports/r-two.md)")
     (tmp_path / "projects" / "beta.md").write_text("reports/shared")
     got = M.report_links(tmp_path, ["alpha", "beta"])

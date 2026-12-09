@@ -12,6 +12,7 @@ camera.py from the event log, so the recording itself is a plain full-page captu
         r.focus(rect=(0, 0, 960, 540))  # or frame an explicit CSS-pixel rect
         r.focus()                       # back to the whole page
 """
+
 import base64
 import json
 import math
@@ -50,8 +51,9 @@ class Rec:
         if self.chrome:
             kw["executable_path"] = self.chrome
         self.browser = self.pw.chromium.launch(**kw)
-        self.ctx = self.browser.new_context(viewport={"width": self.w, "height": self.h},
-                                            device_scale_factor=self.scale)
+        self.ctx = self.browser.new_context(
+            viewport={"width": self.w, "height": self.h}, device_scale_factor=self.scale
+        )
         self._setup_context()
         self.page = self.ctx.new_page()
         self._setup_page()
@@ -59,8 +61,16 @@ class Rec:
         self.page.wait_for_timeout(self.wait * 1000)
         self.cdp = self.ctx.new_cdp_session(self.page)
         self.cdp.on("Page.screencastFrame", self._frame)
-        self.cdp.send("Page.startScreencast", {"format": "jpeg", "quality": self.quality, "everyNthFrame": 1,
-                                               "maxWidth": self.w * self.scale, "maxHeight": self.h * self.scale})
+        self.cdp.send(
+            "Page.startScreencast",
+            {
+                "format": "jpeg",
+                "quality": self.quality,
+                "everyNthFrame": 1,
+                "maxWidth": self.w * self.scale,
+                "maxHeight": self.h * self.scale,
+            },
+        )
         self.page.mouse.move(self.mx, self.my)
         self._log("cursor", x=self.mx, y=self.my)
         self._log("camera", zoom=1, rect=None, cx=None, cy=None)
@@ -73,17 +83,28 @@ class Rec:
             self.page.wait_for_timeout(300)
         finally:
             with open(os.path.join(self.out, "events.json"), "w") as f:
-                json.dump({"w": self.w, "h": self.h, "scale": self.scale, "frames": self.frames,
-                           "stop": self.stop_t, "events": self.events}, f)
+                json.dump(
+                    {
+                        "w": self.w,
+                        "h": self.h,
+                        "scale": self.scale,
+                        "frames": self.frames,
+                        "stop": self.stop_t,
+                        "events": self.events,
+                    },
+                    f,
+                )
             self.ctx.close()
             self.browser.close()
             self.pw.stop()
         span = self.frames[-1] - self.frames[0] if len(self.frames) > 1 else 0
-        print(f"frames {len(self.frames)} span {span:.1f}s fps {len(self.frames) / span if span else 0:.1f}")
+        print(
+            f"frames {len(self.frames)} span {span:.1f}s fps {len(self.frames) / span if span else 0:.1f}"
+        )
 
     def _frame(self, ev):
         n = len(self.frames)
-        with open(os.path.join(self.out, "f%06d.jpg" % n), "wb") as f:
+        with open(os.path.join(self.out, "f%06d.jpg" % n), "wb") as f:  # noqa: UP031
             f.write(base64.b64decode(ev["data"]))
         self.frames.append(ev["metadata"]["timestamp"])
         self.cdp.send("Page.screencastFrameAck", {"sessionId": ev["sessionId"]})

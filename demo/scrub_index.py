@@ -31,70 +31,416 @@ from pathlib import Path
 
 # ---------------------------------------------------------------- invented vocabulary
 ROOMS = [  # (title, project names in order of preference, title objects)
-    ("graphics",
-     "ray-march shadow-cascade mesh-tools gpu-profiler shader-lab splat-view texture-bake light-probe "
-     "uv-unwrap render-farm depth-peel bvh-build tone-map sdf-font".split(),
-     ["shadow acne in cascade 2", "BVH refit on the GPU", "normal map seams", "tone mapping curve", "mip bias in the sampler",
-      "depth prepass", "SDF font atlas", "light probe baking", "screen-space reflections", "mesh simplifier",
-      "UV island packing", "ray-march step count", "TAA ghosting", "texture streaming budget", "gizmo picking", "PBR fresnel term"]),
-    ("servers",
-     "ops-vault k8s-flux backup-rotor net-mapper dns-split nas-scrub power-meter cert-renew log-ship "
-     "wake-relay rack-notes mon-board vlan-plan uptime-kit".split(),
-     ["backup rotation schedule", "cert renewal hook", "DNS split horizon", "disk scrub report", "flux reconcile loop",
-      "VLAN trunk config", "UPS shutdown script", "log shipping filter", "wake-on-LAN relay", "NAS snapshot pruning",
-      "alert routing", "ingress timeouts", "node drain order", "metrics retention", "firewall rule audit", "rack inventory sheet"]),
-    ("artificial life",
-     "alife-evolve boid-flock cell-grid gene-pool neat-lab slime-trail petri-sim morph-grow swarm-field "
-     "coral-reef ant-colony lenia-viz mutate-bits food-web".split(),
-     ["mutation rate schedule", "boid separation weight", "genome crossover", "novelty archive", "pheromone decay",
-      "cellular automaton rules", "fitness plateau", "species clustering", "morphology encoding", "predator prey cycle",
-      "population cap", "Lenia kernel", "niche competition", "seeded replays", "energy budget per cell", "lineage tree view"]),
-    ("music",
-     "synth-rack chord-graph loop-station midi-bridge sample-chop tempo-map reverb-lab tab-render drum-grid "
-     "tune-fork wave-scope mix-bus arp-seq lyric-sync".split(),
-     ["envelope release click", "MIDI clock drift", "chord voicing search", "sample slicing", "reverb tail length",
-      "tempo detection", "loop crossfade", "arpeggiator patterns", "tab export", "oscilloscope trigger",
-      "filter resonance", "drum swing", "latency compensation", "wavetable scan", "mixer bus routing", "pitch tracker"]),
-    ("web",
-     "tide-table link-saver feed-reader form-kit api-gateway cache-warm auth-proxy site-gen state-chart "
-     "query-lab pixel-blog ws-relay rate-gate edge-cdn".split(),
-     ["rate limit headers", "cache invalidation", "session cookie flags", "feed parser edge cases", "form validation",
-      "websocket reconnect", "SQL migration order", "static site build", "OAuth redirect", "tide chart axis",
-      "service worker update", "pagination cursor", "CORS preflight", "image lazy loading", "API error shapes", "query planner hints"]),
-    ("vr",
-     "hand-track room-scale avatar-rig haptic-pad xr-menu spatial-audio comfort-turn passthrough-kit "
-     "grab-physics stage-set vr-locomotion mirror-room hud-kit world-seed".split(),
-     ["hand pose smoothing", "comfort vignette", "snap turn", "grab joint stiffness", "spatial audio falloff",
-      "passthrough blend", "controller haptics", "menu ray pointer", "avatar IK", "teleport arc",
-      "reprojection judder", "scale calibration", "world streaming", "mirror reflection cost", "HUD anchoring", "guardian bounds"]),
+    (
+        "graphics",
+        [
+            "ray-march",
+            "shadow-cascade",
+            "mesh-tools",
+            "gpu-profiler",
+            "shader-lab",
+            "splat-view",
+            "texture-bake",
+            "light-probe",
+            "uv-unwrap",
+            "render-farm",
+            "depth-peel",
+            "bvh-build",
+            "tone-map",
+            "sdf-font",
+        ],
+        [
+            "shadow acne in cascade 2",
+            "BVH refit on the GPU",
+            "normal map seams",
+            "tone mapping curve",
+            "mip bias in the sampler",
+            "depth prepass",
+            "SDF font atlas",
+            "light probe baking",
+            "screen-space reflections",
+            "mesh simplifier",
+            "UV island packing",
+            "ray-march step count",
+            "TAA ghosting",
+            "texture streaming budget",
+            "gizmo picking",
+            "PBR fresnel term",
+        ],
+    ),
+    (
+        "servers",
+        [
+            "ops-vault",
+            "k8s-flux",
+            "backup-rotor",
+            "net-mapper",
+            "dns-split",
+            "nas-scrub",
+            "power-meter",
+            "cert-renew",
+            "log-ship",
+            "wake-relay",
+            "rack-notes",
+            "mon-board",
+            "vlan-plan",
+            "uptime-kit",
+        ],
+        [
+            "backup rotation schedule",
+            "cert renewal hook",
+            "DNS split horizon",
+            "disk scrub report",
+            "flux reconcile loop",
+            "VLAN trunk config",
+            "UPS shutdown script",
+            "log shipping filter",
+            "wake-on-LAN relay",
+            "NAS snapshot pruning",
+            "alert routing",
+            "ingress timeouts",
+            "node drain order",
+            "metrics retention",
+            "firewall rule audit",
+            "rack inventory sheet",
+        ],
+    ),
+    (
+        "artificial life",
+        [
+            "alife-evolve",
+            "boid-flock",
+            "cell-grid",
+            "gene-pool",
+            "neat-lab",
+            "slime-trail",
+            "petri-sim",
+            "morph-grow",
+            "swarm-field",
+            "coral-reef",
+            "ant-colony",
+            "lenia-viz",
+            "mutate-bits",
+            "food-web",
+        ],
+        [
+            "mutation rate schedule",
+            "boid separation weight",
+            "genome crossover",
+            "novelty archive",
+            "pheromone decay",
+            "cellular automaton rules",
+            "fitness plateau",
+            "species clustering",
+            "morphology encoding",
+            "predator prey cycle",
+            "population cap",
+            "Lenia kernel",
+            "niche competition",
+            "seeded replays",
+            "energy budget per cell",
+            "lineage tree view",
+        ],
+    ),
+    (
+        "music",
+        [
+            "synth-rack",
+            "chord-graph",
+            "loop-station",
+            "midi-bridge",
+            "sample-chop",
+            "tempo-map",
+            "reverb-lab",
+            "tab-render",
+            "drum-grid",
+            "tune-fork",
+            "wave-scope",
+            "mix-bus",
+            "arp-seq",
+            "lyric-sync",
+        ],
+        [
+            "envelope release click",
+            "MIDI clock drift",
+            "chord voicing search",
+            "sample slicing",
+            "reverb tail length",
+            "tempo detection",
+            "loop crossfade",
+            "arpeggiator patterns",
+            "tab export",
+            "oscilloscope trigger",
+            "filter resonance",
+            "drum swing",
+            "latency compensation",
+            "wavetable scan",
+            "mixer bus routing",
+            "pitch tracker",
+        ],
+    ),
+    (
+        "web",
+        [
+            "tide-table",
+            "link-saver",
+            "feed-reader",
+            "form-kit",
+            "api-gateway",
+            "cache-warm",
+            "auth-proxy",
+            "site-gen",
+            "state-chart",
+            "query-lab",
+            "pixel-blog",
+            "ws-relay",
+            "rate-gate",
+            "edge-cdn",
+        ],
+        [
+            "rate limit headers",
+            "cache invalidation",
+            "session cookie flags",
+            "feed parser edge cases",
+            "form validation",
+            "websocket reconnect",
+            "SQL migration order",
+            "static site build",
+            "OAuth redirect",
+            "tide chart axis",
+            "service worker update",
+            "pagination cursor",
+            "CORS preflight",
+            "image lazy loading",
+            "API error shapes",
+            "query planner hints",
+        ],
+    ),
+    (
+        "vr",
+        [
+            "hand-track",
+            "room-scale",
+            "avatar-rig",
+            "haptic-pad",
+            "xr-menu",
+            "spatial-audio",
+            "comfort-turn",
+            "passthrough-kit",
+            "grab-physics",
+            "stage-set",
+            "vr-locomotion",
+            "mirror-room",
+            "hud-kit",
+            "world-seed",
+        ],
+        [
+            "hand pose smoothing",
+            "comfort vignette",
+            "snap turn",
+            "grab joint stiffness",
+            "spatial audio falloff",
+            "passthrough blend",
+            "controller haptics",
+            "menu ray pointer",
+            "avatar IK",
+            "teleport arc",
+            "reprojection judder",
+            "scale calibration",
+            "world streaming",
+            "mirror reflection cost",
+            "HUD anchoring",
+            "guardian bounds",
+        ],
+    ),
 ]
-ADJ = ("quiet amber brisk calm deep eager faint gentle hollow keen lunar mellow nimble odd plain rapid sleek "
-       "tidy upbeat vivid wild young bright cobalt dusty early fuzzy golden hushed ivory jolly").split()
-NOUN = ("lantern harbor meadow orbit quarry ribbon summit thicket anchor beacon canyon delta ember fjord "
-        "glacier haven inlet junction kernel ledger mosaic nebula outpost prism ripple signal tundra vertex "
-        "willow yard zephyr").split()
-GENERIC_OBJ = ["flaky integration test", "config loader", "retry backoff", "CLI help output", "lint warnings",
-               "build cache", "error messages", "release script", "dependency bump", "logging format",
-               "startup time", "unit test fixtures", "README examples", "type annotations", "data migration"]
-VERBS = ["Fix", "Add", "Refactor", "Profile", "Tune", "Port", "Debug", "Document", "Benchmark", "Clean up",
-         "Wire up", "Speed up", "Test", "Rework", "Investigate"]
+ADJ = [
+    "quiet",
+    "amber",
+    "brisk",
+    "calm",
+    "deep",
+    "eager",
+    "faint",
+    "gentle",
+    "hollow",
+    "keen",
+    "lunar",
+    "mellow",
+    "nimble",
+    "odd",
+    "plain",
+    "rapid",
+    "sleek",
+    "tidy",
+    "upbeat",
+    "vivid",
+    "wild",
+    "young",
+    "bright",
+    "cobalt",
+    "dusty",
+    "early",
+    "fuzzy",
+    "golden",
+    "hushed",
+    "ivory",
+    "jolly",
+]
+NOUN = [
+    "lantern",
+    "harbor",
+    "meadow",
+    "orbit",
+    "quarry",
+    "ribbon",
+    "summit",
+    "thicket",
+    "anchor",
+    "beacon",
+    "canyon",
+    "delta",
+    "ember",
+    "fjord",
+    "glacier",
+    "haven",
+    "inlet",
+    "junction",
+    "kernel",
+    "ledger",
+    "mosaic",
+    "nebula",
+    "outpost",
+    "prism",
+    "ripple",
+    "signal",
+    "tundra",
+    "vertex",
+    "willow",
+    "yard",
+    "zephyr",
+]
+GENERIC_OBJ = [
+    "flaky integration test",
+    "config loader",
+    "retry backoff",
+    "CLI help output",
+    "lint warnings",
+    "build cache",
+    "error messages",
+    "release script",
+    "dependency bump",
+    "logging format",
+    "startup time",
+    "unit test fixtures",
+    "README examples",
+    "type annotations",
+    "data migration",
+]
+VERBS = [
+    "Fix",
+    "Add",
+    "Refactor",
+    "Profile",
+    "Tune",
+    "Port",
+    "Debug",
+    "Document",
+    "Benchmark",
+    "Clean up",
+    "Wire up",
+    "Speed up",
+    "Test",
+    "Rework",
+    "Investigate",
+]
 SUBVERBS = ["Explore", "Review", "Survey", "Check", "Trace", "Compare"]
-SERVICES = {"claude-code", "codex", "claude-ai", "chatgpt", "chatgpt-group", "aider", "zed", "duet", "duet-session"}
+SERVICES = {
+    "claude-code",
+    "codex",
+    "claude-ai",
+    "chatgpt",
+    "chatgpt-group",
+    "aider",
+    "zed",
+    "duet",
+    "duet-session",
+}
 VENDORS = {"anthropic", "openai", "other"}
 SOURCES = {"cc-jsonl", "codex-rollout", "agentsview", "claudeai-export", "chatgpt-export"}
 KINDS = {"interactive", "subagent", "exec", "sdk", "automated", "web", "channel", "group"}
 SAFE_NAMES = set(
-    "Bash Read Write Edit MultiEdit Grep Glob WebFetch WebSearch Agent Task ToolSearch TodoWrite NotebookEdit "
-    "Skill exec exec_command shell_command apply_patch write_stdin wait wait_agent send_message js tool_result "
-    "SubagentHandback compaction other scheduled start subagent".split()
-) | {"S message", "agent/subagent message", "task notification", "side-session note", "reminder-only"}
-STATES = {"inference", "tool", "subagent", "wait_background", "wait_s", "wait_other", "harness", "gap"}
+    [
+        "Bash",
+        "Read",
+        "Write",
+        "Edit",
+        "MultiEdit",
+        "Grep",
+        "Glob",
+        "WebFetch",
+        "WebSearch",
+        "Agent",
+        "Task",
+        "ToolSearch",
+        "TodoWrite",
+        "NotebookEdit",
+        "Skill",
+        "exec",
+        "exec_command",
+        "shell_command",
+        "apply_patch",
+        "write_stdin",
+        "wait",
+        "wait_agent",
+        "send_message",
+        "js",
+        "tool_result",
+        "SubagentHandback",
+        "compaction",
+        "other",
+        "scheduled",
+        "start",
+        "subagent",
+    ]
+) | {
+    "S message",
+    "agent/subagent message",
+    "task notification",
+    "side-session note",
+    "reminder-only",
+}
+STATES = {
+    "inference",
+    "tool",
+    "subagent",
+    "wait_background",
+    "wait_s",
+    "wait_other",
+    "harness",
+    "gap",
+}
 ISO = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z")
 # a public model id is a family, then only version numbers and words from this fixed list; a private
 # alias such as gpt-<client>-<project> has a word that is not on it and is dropped
 MODEL_FAMILIES = {"claude", "gpt", "codex"}
-MODEL_WORDS = {"opus", "sonnet", "haiku", "fable", "codex", "mini", "nano", "pro", "astra", "max", "spark",
-               "preview", "latest", "turbo", "instant"}
+MODEL_WORDS = {
+    "opus",
+    "sonnet",
+    "haiku",
+    "fable",
+    "codex",
+    "mini",
+    "nano",
+    "pro",
+    "astra",
+    "max",
+    "spark",
+    "preview",
+    "latest",
+    "turbo",
+    "instant",
+}
 MODEL_NUM = re.compile(r"\d+(\.\d+)?(\[1m\])?")
 EFFORTS = {"low", "medium", "high", "xhigh", "max", "ultra"}
 HOSTS = ["machine-1", "machine-2", "machine-3", "machine-4"]
@@ -104,7 +450,11 @@ def public_model(n) -> bool:
     if not isinstance(n, str) or len(n) > 64:
         return False
     head, *rest = n.split("-")
-    return head in MODEL_FAMILIES and bool(rest) and all(p in MODEL_WORDS or MODEL_NUM.fullmatch(p) for p in rest)
+    return (
+        head in MODEL_FAMILIES
+        and bool(rest)
+        and all(p in MODEL_WORDS or MODEL_NUM.fullmatch(p) for p in rest)
+    )
 
 
 def safe_name(n) -> bool:
@@ -140,7 +490,9 @@ def alias_for(rng, used: set[str], bad: set[str]) -> str:
             f = f"{a}-{n}"
             if f not in used and not hits(f, bad):
                 return f
-    raise SystemExit("no clean unused project alias left; extend ADJ/NOUN or trim the sensitive set")
+    raise SystemExit(
+        "no clean unused project alias left; extend ADJ/NOUN or trim the sensitive set"
+    )
 
 
 def room_title(i: int, bad: set[str]) -> str:
@@ -226,8 +578,11 @@ def main_scrub(a) -> None:
     real_rooms = []
     if a.vault:
         from tix import rooms as roomsmod
+
         real_rooms = roomsmod.load_rooms(Path(a.vault).expanduser())
-    nsess = dict(src.execute("SELECT project, count(*) FROM sessions WHERE project IS NOT NULL GROUP BY 1"))
+    nsess = dict(
+        src.execute("SELECT project, count(*) FROM sessions WHERE project IS NOT NULL GROUP BY 1")
+    )
     pmap: dict[str, str] = {}
     pool_room: dict[str, int] = {}  # fake project -> room index
     used: set[str] = set()
@@ -252,7 +607,8 @@ def main_scrub(a) -> None:
         title = room_title(i, bad)
         projs = [pmap[p] for p in dict.fromkeys(rr["projects"]) if p in pmap]
         (vd / f"{title.replace(' ', '-')}.md").write_text(
-            f"---\ntitle: {title}\norder: {i + 1}\nprojects: [{', '.join(projs)}]\n---\n")
+            f"---\ntitle: {title}\norder: {i + 1}\nprojects: [{', '.join(projs)}]\n---\n"
+        )
 
     hostmap: dict[str, str] = {}
 
@@ -260,10 +616,12 @@ def main_scrub(a) -> None:
         rng = random.Random(h("t", sid))
         room = pool_room.get(fproj)
         objs = ROOMS[room][2] if room is not None else GENERIC_OBJ
+
         def draw(r):
             verb = r.choice(SUBVERBS if kind == "subagent" else VERBS)
             s = f"{verb} {r.choice(objs)}"
             return s + (f" (round {r.randint(2, 4)})" if r.random() < 0.12 else "")
+
         return clean(draw, rng)
 
     sidmap: dict[str, str] = {}
@@ -279,15 +637,32 @@ def main_scrub(a) -> None:
     rows = []
     for r in src.execute("SELECT * FROM sessions"):
         fproj = pmap.get(r["project"]) if r["project"] else None
-        host = hostmap.setdefault(r["host"], HOSTS[len(hostmap) % len(HOSTS)]) if r["host"] else None
+        host = (
+            hostmap.setdefault(r["host"], HOSTS[len(hostmap) % len(HOSTS)]) if r["host"] else None
+        )
         kind = r["kind"] if r["kind"] in KINDS else None
-        rows.append((
-            msid(r["sid"]), r["service"] if r["service"] in SERVICES else "other",
-            r["vendor"] if r["vendor"] in VENDORS else "other", r["source"] if r["source"] in SOURCES else "other",
-            h(a.seed, "n" + str(r["native_id"])), msid(r["parent_sid"]), kind, host,
-            f"/home/demo/src/{fproj}" if fproj else "/home/demo", title_of(r["sid"], kind, fproj),
-            r["started"] if iso_ok(r["started"]) else None, r["ended"] if iso_ok(r["ended"]) else None,
-            fproj, "demo", None, "{}", None, r["n_msgs"] if num_ok(r["n_msgs"], True) else None))
+        rows.append(
+            (
+                msid(r["sid"]),
+                r["service"] if r["service"] in SERVICES else "other",
+                r["vendor"] if r["vendor"] in VENDORS else "other",
+                r["source"] if r["source"] in SOURCES else "other",
+                h(a.seed, "n" + str(r["native_id"])),
+                msid(r["parent_sid"]),
+                kind,
+                host,
+                f"/home/demo/src/{fproj}" if fproj else "/home/demo",
+                title_of(r["sid"], kind, fproj),
+                r["started"] if iso_ok(r["started"]) else None,
+                r["ended"] if iso_ok(r["ended"]) else None,
+                fproj,
+                "demo",
+                None,
+                "{}",
+                None,
+                r["n_msgs"] if num_ok(r["n_msgs"], True) else None,
+            )
+        )
     dst.executemany("INSERT INTO sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
 
     dropped = [0, 0]  # names dropped, values dropped or rows skipped for a wrong type
@@ -317,12 +692,24 @@ def main_scrub(a) -> None:
             batch = []
     dst.executemany("INSERT INTO states VALUES(?,?,?,?,?,?)", batch)
     batch = []
-    for r in src.execute("SELECT usage_key,sid,ts,model,effort,input,cache_read,cache_write,output,reasoning,turn_kind,turn FROM usage"):
+    for r in src.execute(
+        "SELECT usage_key,sid,ts,model,effort,input,cache_read,cache_write,output,reasoning,turn_kind,turn FROM usage"
+    ):
         mdl = r[3] if public_model(r[3]) else None
         tk = r[10] if r[10] in SAFE_NAMES else None
         ints = [keep(num_ok(v, True), v) for v in (r[5], r[6], r[7], r[8], r[9], r[11])]
-        batch.append((h(a.seed, "u" + str(r[0])), msid(r[1]), keep(iso_ok(r[2]), r[2]), mdl,
-                      r[4] if r[4] in EFFORTS else None, *ints[:5], tk, ints[5]))
+        batch.append(
+            (
+                h(a.seed, "u" + str(r[0])),
+                msid(r[1]),
+                keep(iso_ok(r[2]), r[2]),
+                mdl,
+                r[4] if r[4] in EFFORTS else None,
+                *ints[:5],
+                tk,
+                ints[5],
+            )
+        )
         if len(batch) >= 50000:
             dst.executemany("INSERT INTO usage VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", batch)
             batch = []
@@ -332,11 +719,22 @@ def main_scrub(a) -> None:
     dst.execute("VACUUM")
     dst.close()
     n = sqlite3.connect(a.dst)
-    print("sessions", n.execute("select count(*) from sessions").fetchone()[0],
-          "states", n.execute("select count(*) from states").fetchone()[0],
-          "usage", n.execute("select count(*) from usage").fetchone()[0],
-          "projects", n.execute("select count(distinct project) from sessions").fetchone()[0],
-          "redraws", redraws, "names_dropped", dropped[0], "sensitive_terms", len(bad))
+    print(
+        "sessions",
+        n.execute("select count(*) from sessions").fetchone()[0],
+        "states",
+        n.execute("select count(*) from states").fetchone()[0],
+        "usage",
+        n.execute("select count(*) from usage").fetchone()[0],
+        "projects",
+        n.execute("select count(distinct project) from sessions").fetchone()[0],
+        "redraws",
+        redraws,
+        "names_dropped",
+        dropped[0],
+        "sensitive_terms",
+        len(bad),
+    )
 
 
 # ---------------------------------------------------------------- check
@@ -375,8 +773,17 @@ FILLED = {"sessions", "states", "usage"}
 
 
 def public_vocab(v: str) -> bool:
-    return (v in SAFE_NAMES or v in SERVICES or v in VENDORS or v in SOURCES or v in KINDS or v in STATES
-            or v in EFFORTS or v in HOSTS or public_model(v))
+    return (
+        v in SAFE_NAMES
+        or v in SERVICES
+        or v in VENDORS
+        or v in SOURCES
+        or v in KINDS
+        or v in STATES
+        or v in EFFORTS
+        or v in HOSTS
+        or public_model(v)
+    )
 
 
 def api_hits(text: str, bad: set[str], ui: set[str]) -> int:
@@ -410,7 +817,9 @@ def dom_hits(text: str, bad: set[str], ui: set[str]) -> int:
     """Hits in a page text dump. A whole word or hyphen/dot/underscore-joined compound is blanked
     only when it is, as spelled, in the viewer's own files (ui) or is public vocabulary; a sensitive
     term inside a longer data compound (theme-private) is therefore still seen."""
-    t = COMPOUND.sub(lambda m: " " if m.group(0) in ui or public_vocab(m.group(0)) else m.group(0), text.lower())
+    t = COMPOUND.sub(
+        lambda m: " " if m.group(0) in ui or public_vocab(m.group(0)) else m.group(0), text.lower()
+    )
     return hits(t, bad)
 
 
@@ -437,7 +846,9 @@ def vault_hits(root: Path, bad: set[str]) -> int:
         rel = f.relative_to(root)
         n += hits(str(rel), bad)
         if f.is_file():
-            if not (len(rel.parts) == 3 and rel.parts[:2] == ("desk", "rooms") and f.suffix == ".md"):
+            if not (
+                len(rel.parts) == 3 and rel.parts[:2] == ("desk", "rooms") and f.suffix == ".md"
+            ):
                 n += 1  # a file that should not be there
             else:
                 n += hits(f.read_text(errors="replace"), bad)
@@ -447,8 +858,12 @@ def vault_hits(root: Path, bad: set[str]) -> int:
 def db_problems(con, bad: set[str]) -> tuple[int, int, int]:
     """(distinct text cells scanned, cells with a real string in them, values breaking the schema)."""
     cells = hit_cells = bad_vals = 0
-    tables = [r[0] for r in con.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'fts%' AND name NOT LIKE 'sqlite_%'")]
+    tables = [
+        r[0]
+        for r in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'fts%' AND name NOT LIKE 'sqlite_%'"
+        )
+    ]
     for t in tables:
         if t not in FILLED:  # messages, spans, quota, files and anything else must be empty
             bad_vals += con.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
@@ -457,10 +872,13 @@ def db_problems(con, bad: set[str]) -> tuple[int, int, int]:
             typ = (typ or "").upper()
             if typ in ("INTEGER", "REAL"):  # non-STRICT columns can hold text
                 bad_vals += con.execute(
-                    f"SELECT count(*) FROM {t} WHERE typeof({c}) NOT IN ('integer','real','null')").fetchone()[0]
+                    f"SELECT count(*) FROM {t} WHERE typeof({c}) NOT IN ('integer','real','null')"
+                ).fetchone()[0]
                 continue
             exact = EXACT.get((t, c))
-            vals = [v for (v,) in con.execute(f"SELECT DISTINCT {c} FROM {t} WHERE {c} IS NOT NULL")]
+            vals = [
+                v for (v,) in con.execute(f"SELECT DISTINCT {c} FROM {t} WHERE {c} IS NOT NULL")
+            ]
             if exact:
                 bad_vals += sum(1 for v in vals if not (isinstance(v, str) and exact(v)))
                 continue
@@ -474,7 +892,9 @@ def db_problems(con, bad: set[str]) -> tuple[int, int, int]:
 def main_check(a) -> None:
     bad = sensitive_set(a.src, a.vault)
     if not bad:
-        raise SystemExit("sensitive set is empty (wrong source or vault?); refusing to report a pass")
+        raise SystemExit(
+            "sensitive set is empty (wrong source or vault?); refusing to report a pass"
+        )
     con = sqlite3.connect(f"file:{a.dst}?mode=ro", uri=True)
     cells, hit_cells, bad_vals = db_problems(con, bad)
     free = con.execute("PRAGMA freelist_count").fetchone()[0]
@@ -486,8 +906,10 @@ def main_check(a) -> None:
         t = Path(f).read_text(errors="replace")
         txt_hits += api_hits(t, bad, ui) if f.endswith("api.txt") else dom_hits(t, bad, ui)
     vh = vault_hits(Path(a.dst_vault), bad) if a.dst_vault else 0
-    print(f"sensitive_terms {len(bad)} distinct_text_cells {cells} cell_hits {hit_cells} bad_values {bad_vals} "
-          f"free_pages_plus_messages {raw_hits} text_files {len(a.text)} text_hits {txt_hits} vault_hits {vh}")
+    print(
+        f"sensitive_terms {len(bad)} distinct_text_cells {cells} cell_hits {hit_cells} bad_values {bad_vals} "
+        f"free_pages_plus_messages {raw_hits} text_files {len(a.text)} text_hits {txt_hits} vault_hits {vh}"
+    )
     if hit_cells or bad_vals or raw_hits or txt_hits or vh:
         sys.exit(1)
 
@@ -508,7 +930,9 @@ def main() -> None:
     c.add_argument("--vault", default="~/org")
     c.add_argument("--text", action="append", default=[])
     c.add_argument("--ui", action="append", default=[])
-    c.add_argument("--dst-vault", default=None, help="the invented vault written by scrub; checked too")
+    c.add_argument(
+        "--dst-vault", default=None, help="the invented vault written by scrub; checked too"
+    )
     a = ap.parse_args()
     {"scrub": main_scrub, "check": main_check}[a.cmd](a)
 

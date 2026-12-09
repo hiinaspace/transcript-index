@@ -14,22 +14,40 @@ Everything here is pure: callers pass `now`, so tests need no clock.
 """
 
 from __future__ import annotations
-import sys
 
 import math
 import os
 import re
 import shlex
+import sys
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from typing import TypeGuard
 
 MAIN = "main"
 
 # The only keys a reduced event may carry. Anything else is dropped by reduce().
 REDUCED_KEYS = (
-    "ev", "sid", "aid", "atype", "tool", "tuid", "cwd", "ts", "ntype", "cmd", "dur", "intr", "bg",
-    "ctx", "model", "lim", "src", "host", "box",
+    "ev",
+    "sid",
+    "aid",
+    "atype",
+    "tool",
+    "tuid",
+    "cwd",
+    "ts",
+    "ntype",
+    "cmd",
+    "dur",
+    "intr",
+    "bg",
+    "ctx",
+    "model",
+    "lim",
+    "src",
+    "host",
+    "box",
 )
 
 # Context window. `ctx` is a token count (input + cache read + cache creation of the newest
@@ -58,14 +76,15 @@ def context_limit(model: str, ctx: int = 0, override: int | None = None) -> int:
             return tier
     return max(lim, ctx)
 
+
 LABEL_CHARS = 24
 SUBCMD_TOOLS = frozenset(
-    "git uv cargo npm pnpm kubectl docker nix systemctl gh tix".split()
+    ["git", "uv", "cargo", "npm", "pnpm", "kubectl", "docker", "nix", "systemctl", "gh", "tix"]
 )
 _ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _WORD = re.compile(r"[A-Za-z0-9._+/-]+")
-_PROG = re.compile(r"[A-Za-z0-9._+-]{1,%d}" % LABEL_CHARS)
-_SUB = re.compile(r"[a-z][a-z0-9-]{0,%d}" % (LABEL_CHARS - 1))
+_PROG = re.compile(r"[A-Za-z0-9._+-]{1,%d}" % LABEL_CHARS)  # noqa: UP031
+_SUB = re.compile(r"[a-z][a-z0-9-]{0,%d}" % (LABEL_CHARS - 1))  # noqa: UP031
 _ENV_ARG_FLAGS = frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"})
 
 
@@ -104,7 +123,7 @@ def cmd_label(command) -> str:
     return prog
 
 
-def finite(v) -> bool:
+def finite(v) -> TypeGuard[float]:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
@@ -168,7 +187,9 @@ def reduce(payload: dict, ts: float | None = None) -> dict | None:
         out["host"] = host  # which machine the agent runs on (a name, never a command)
     box = payload.get("box")
     if isinstance(box, str) and BOX_RE.fullmatch(box):
-        out["box"] = box  # the site box a Bash command sent work to, derived where the command was seen
+        out["box"] = (
+            box  # the site box a Bash command sent work to, derived where the command was seen
+        )
     if payload.get("src") == "tail":
         out["src"] = "tail"  # inferred from transcript files, not from hooks
     t = ts if ts is not None else payload.get("ts")
@@ -223,7 +244,9 @@ class Agent:
 class Session:
     sid: str
     cwd: str = ""
-    host: str = ""  # machine the session's events came from (first writer wins; a hook beats a tailer)
+    host: str = (
+        ""  # machine the session's events came from (first writer wins; a hook beats a tailer)
+    )
     host_src: str = ""
     host_warned: bool = False
     src: str = "hook"  # "tail" while every event so far was inferred from transcript files
@@ -351,8 +374,11 @@ class Machine:
                 s.host, s.host_src = e["host"], ("hook" if hook_ev else "tail")
             elif e["host"] != s.host and not s.host_warned:
                 s.host_warned = True  # first writer wins; a second machine reporting it is a mirror
-                print(f"tix live: session {sid[:12]} reported by {e['host']} but is on {s.host}; keeping {s.host}",
-                      file=sys.stderr, flush=True)
+                print(
+                    f"tix live: session {sid[:12]} reported by {e['host']} but is on {s.host}; keeping {s.host}",
+                    file=sys.stderr,
+                    flush=True,
+                )
         if ev == "SessionEnd":
             for a in s.agents.values():
                 if a.state != "ended":
@@ -529,7 +555,9 @@ class Machine:
             if tl.box:
                 used[tl.box] = min(tl.started, used.get(tl.box, tl.started))
         if used:  # boxes this agent's open calls send work to, and since when
-            d["boxes"] = [{"box": b, "since": t} for b, t in sorted(used.items(), key=lambda kv: kv[1])]
+            d["boxes"] = [
+                {"box": b, "since": t} for b, t in sorted(used.items(), key=lambda kv: kv[1])
+            ]
         if a.tools:
             oldest = min(a.tools.values(), key=lambda x: x.started)
             d["tool"] = {

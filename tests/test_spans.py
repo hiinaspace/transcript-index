@@ -126,6 +126,7 @@ def test_sync_agent_call_links_child(tmp_path):
     assert agent.ref == "claude-code:agent-abc123" and not agent.detail
     assert not by_kind(s, "background")
     sub = sources.parse_claude_code(str(child / "agent-abc123.jsonl"))
+    assert sub is not None
     assert sub.sid == agent.ref and sub.parent_sid == "claude-code:S1"
     assert [(sec(x.t0), sec(x.t1)) for x in sub.spans if x.kind == "inference"] == [(2, 4)]
     assert not [x for x in sub.spans if x.kind == "wait"]  # no wait after a subagent's last message
@@ -264,6 +265,7 @@ def test_codex_spans(tmp_path):
     p = tmp_path / "rollout-x-c1.jsonl"
     p.write_text("".join(lines))
     s = sources.parse_codex(str(p))
+    assert s is not None
     assert [(sec(x.t0), sec(x.t1)) for x in by_kind(s, "inference")] == [
         (1.2, 4.1),
         (9, 11.1),

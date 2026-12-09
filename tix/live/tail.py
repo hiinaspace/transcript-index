@@ -28,8 +28,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 
-from . import hook
-from . import sitefile
+from . import hook, sitefile
 from .state import CTX_MAX, MODEL_RE, cmd_label, reduce
 
 SITE: sitefile.Site | None = None  # set by run(): derives the `box` of Bash calls from the command
@@ -162,8 +161,10 @@ class Mapper:
     def _usage(self, u, model, lim=0):
         if not isinstance(u, dict):
             return
-        n = sum(_num(u.get(k)) for k in
-                ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+        n = sum(
+            _num(u.get(k))
+            for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+        )
         if 0 < n <= CTX_MAX:
             self.f.pend = {"ctx": n}
             m = _model(model)
@@ -180,8 +181,12 @@ class Mapper:
         is_sub = f.kind == "sub"
         if t == "attachment" and not is_sub:
             a = rec.get("attachment")
-            if isinstance(a, dict) and a.get("type") == "task_status" \
-                    and a.get("status") in DONE_STATUS and isinstance(a.get("taskId"), str):
+            if (
+                isinstance(a, dict)
+                and a.get("type") == "task_status"
+                and a.get("status") in DONE_STATUS
+                and isinstance(a.get("taskId"), str)
+            ):
                 self.completed.append((a["taskId"][:80], _ts(rec.get("timestamp"))))
             return
         if t not in ("user", "assistant"):
@@ -221,8 +226,8 @@ class Mapper:
             for b in content:
                 if isinstance(b, dict) and b.get("type") == "tool_use":
                     tools = True
-                    tuid = b.get("id") if isinstance(b.get("id"), str) else None
-                    name = b.get("name") if isinstance(b.get("name"), str) else "tool"
+                    tuid = _id if isinstance(_id := b.get("id"), str) else None
+                    name = _nm if isinstance(_nm := b.get("name"), str) else "tool"
                     inp = b.get("input")
                     if is_sub and name in TERMINAL_TOOLS and tuid:
                         f.terminal.add(tuid)
@@ -242,8 +247,12 @@ class Mapper:
             f.last_stop = False
             for b in results:
                 tuid = b.get("tool_use_id") if isinstance(b.get("tool_use_id"), str) else None
-                self._ev(out, "PostToolUseFailure" if b.get("is_error") is True else "PostToolUse",
-                         ts, tuid=tuid)
+                self._ev(
+                    out,
+                    "PostToolUseFailure" if b.get("is_error") is True else "PostToolUse",
+                    ts,
+                    tuid=tuid,
+                )
                 if is_sub and tuid in f.terminal:
                     f.terminal.discard(tuid)
                     if b.get("is_error") is True:
@@ -252,22 +261,31 @@ class Mapper:
                     f.started = False
                     self._ev(out, "SubagentStop", ts)
             tr = rec.get("toolUseResult")
-            if not is_sub and isinstance(tr, dict) and isinstance(tr.get("agentId"), str) \
-                    and tr.get("status") in DONE_STATUS:
+            if (
+                not is_sub
+                and isinstance(tr, dict)
+                and isinstance(tr.get("agentId"), str)
+                and tr.get("status") in DONE_STATUS
+            ):
                 self.completed.append((tr["agentId"][:80], ts))  # a synchronous Agent call returned
             return
         if rec.get("isMeta") or is_sub:
             return
         origin = rec.get("origin")
         if isinstance(origin, dict) and origin.get("kind") == "task-notification":
-            raw = "".join(b.get("text", "") for b in content
-                          if isinstance(b, dict) and isinstance(b.get("text"), str))
+            raw = "".join(
+                b.get("text", "")
+                for b in content
+                if isinstance(b, dict) and isinstance(b.get("text"), str)
+            )
             tid, st = _TASK_ID.search(raw), _STATUS.search(raw)
             if tid and st and st.group(1) in DONE_STATUS:
                 self.completed.append((tid.group(1), ts))
-        text = "".join(b.get("text", "") for b in content
-                       if isinstance(b, dict) and b.get("type") == "text"
-                       and isinstance(b.get("text"), str))
+        text = "".join(
+            b.get("text", "")
+            for b in content
+            if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
+        )
         f.last_stop = False
         if text.startswith(INTERRUPT):
             self._ev(out, "Stop", ts)  # no hook fires on interrupt; the transcript does show it
@@ -303,7 +321,9 @@ class Mapper:
         elif t == "event_msg":
             if pt == "task_started":
                 lim = p.get("model_context_window")
-                f.lim = lim if isinstance(lim, int) and not isinstance(lim, bool) and lim > 0 else f.lim
+                f.lim = (
+                    lim if isinstance(lim, int) and not isinstance(lim, bool) and lim > 0 else f.lim
+                )
                 self._ev(out, "UserPromptSubmit", ts)
             elif pt in ("task_complete", "turn_aborted"):
                 self._ev(out, "Stop", ts)
@@ -313,7 +333,11 @@ class Mapper:
                 n = _num(last.get("input_tokens")) if isinstance(last, dict) else 0
                 if 0 < n <= CTX_MAX:
                     lim = info.get("model_context_window")
-                    lim = lim if isinstance(lim, int) and not isinstance(lim, bool) and lim > 0 else f.lim
+                    lim = (
+                        lim
+                        if isinstance(lim, int) and not isinstance(lim, bool) and lim > 0
+                        else f.lim
+                    )
                     f.pend = {"ctx": n}
                     if f.model:
                         f.pend["model"] = f.model
@@ -339,7 +363,11 @@ class Mapper:
                         box = box_of(a.get("cmd", a.get("command")))
                 cid = p.get("call_id") if isinstance(p.get("call_id"), str) else None
                 self._ev(out, "PreToolUse", ts, tool=name[:80], tuid=cid, cmd=cmd, box=box)
-            elif pt in ("function_call_output", "custom_tool_call_output", "local_shell_call_output"):
+            elif pt in (
+                "function_call_output",
+                "custom_tool_call_output",
+                "local_shell_call_output",
+            ):
                 cid = p.get("call_id") if isinstance(p.get("call_id"), str) else None
                 self._ev(out, "PostToolUse", ts, tuid=cid)
 
@@ -417,7 +445,9 @@ class Tailer:
     def scan(self, now: float) -> None:
         self.next_scan = now + SCAN
         found = [p for p, _m in discover(self.roots, now - self.since) if p not in self.files]
-        found.sort(key=lambda p: kind_of(p) == "sub")  # parents first: they say which agents are done
+        found.sort(
+            key=lambda p: kind_of(p) == "sub"
+        )  # parents first: they say which agents are done
         for path in found:
             self.add(path, seed=True)
         cut = now - self.since
@@ -430,14 +460,14 @@ class Tailer:
             return
         f = F(path, kind)
         if kind == "sub":
-            f.aid = os.path.basename(path)[len("agent-"):-6][:80]
+            f.aid = os.path.basename(path)[len("agent-") : -6][:80]
             parent = path.split(f"{os.sep}subagents{os.sep}")[0]
             f.sid = os.path.basename(parent)[:80]
             try:
                 with open(path[:-6] + ".meta.json", "rb") as mf:
                     at = json.loads(mf.read(65536)).get("agentType")
                 f.atype = at[:60] if isinstance(at, str) else ""
-            except (OSError, ValueError, AttributeError):
+            except OSError, ValueError, AttributeError:
                 pass
         if kind == "codex":
             m = re.search(r"([0-9a-f]{8}-[0-9a-f-]{27})", os.path.basename(path))
@@ -465,7 +495,7 @@ class Tailer:
                 rec = json.loads(first)
                 if isinstance(rec, dict) and rec.get("type") == "session_meta":
                     Mapper(f).feed(rec, out)
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 pass
         self._consume(f, out, drop_first=f.off > 0)
         self._quiet(f, out, time.time() if now is None else now)
@@ -623,7 +653,7 @@ class Tailer:
 
     def flush(self) -> None:
         now = time.time()
-        if now - self.probed >= (PROBE_BUSY if self.queue else PROBE_IDLE) and self.tgt is not None:
+        if now - self.probed >= (PROBE_BUSY if self.queue else PROBE_IDLE) and self.tgt is not None:  # noqa: SIM102
             if not self._probe(now):
                 return
         if len(self.queue) > QUEUE_MAX:
@@ -655,7 +685,10 @@ class Tailer:
                 self.stats["rejected"] += take
                 if time.time() - self.warned > 60:
                     self.warned = time.time()
-                    print(f"tix live tail: daemon answered {status}; dropped {take} events", file=sys.stderr)
+                    print(
+                        f"tix live tail: daemon answered {status}; dropped {take} events",
+                        file=sys.stderr,
+                    )
                 continue
             self.stats["posted"] += take
             if res is None:
@@ -682,8 +715,14 @@ class Tailer:
         return min(1.0, max(0.1, min(due) - now))
 
 
-def run(url: str | None, roots, since: float, site_path: str | None = None, machine: str | None = None,
-        include_foreign: bool = False) -> int:
+def run(
+    url: str | None,
+    roots,
+    since: float,
+    site_path: str | None = None,
+    machine: str | None = None,
+    include_foreign: bool = False,
+) -> int:
     global SITE, HOST, INCLUDE_FOREIGN
     INCLUDE_FOREIGN = include_foreign
     site_path = site_path or os.environ.get("TIX_LIVE_SITE")
@@ -699,7 +738,10 @@ def run(url: str | None, roots, since: float, site_path: str | None = None, mach
         print("tix live tail: --url must be http or https", file=sys.stderr)
         return 2
     t = Tailer(url, roots or default_roots(), since)
-    print(f"tix live tail: following transcripts modified in the last {since:g} min -> {url}", flush=True)
+    print(
+        f"tix live tail: following transcripts modified in the last {since:g} min -> {url}",
+        flush=True,
+    )
     try:
         while True:
             t.tick()

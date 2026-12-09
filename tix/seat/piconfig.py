@@ -25,7 +25,9 @@ def _private_dir(dest: Path) -> Path:
     dest.mkdir(parents=True, exist_ok=True, mode=0o700)
     st = os.lstat(dest)
     if os.path.islink(dest) or st.st_uid != os.getuid() or st.st_mode & 0o022:
-        raise SystemExit(f"tix seat: {dest} is not a private directory of yours; pick another --dir")
+        raise SystemExit(
+            f"tix seat: {dest} is not a private directory of yours; pick another --dir"
+        )
     return dest
 
 
@@ -41,27 +43,46 @@ def default_dir() -> Path:
 
 def write(dest: Path, port: int = DEFAULT_PORT, model: str = MODEL) -> dict:
     dest = _private_dir(dest)
-    models = {"providers": {"seat": {
-        "baseUrl": f"http://127.0.0.1:{port}/v1",
-        "api": "openai-completions",
-        "apiKey": "seat-dummy-key",
-        "compat": {"supportsDeveloperRole": False, "supportsReasoningEffort": False,
-                   "supportsUsageInStreaming": True},
-        "models": [{"id": model, "name": "Human in the seat", "reasoning": False,
-                    "input": ["text"], "contextWindow": 200000, "maxTokens": 16000,
-                    "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}],
-    }}}
+    models = {
+        "providers": {
+            "seat": {
+                "baseUrl": f"http://127.0.0.1:{port}/v1",
+                "api": "openai-completions",
+                "apiKey": "seat-dummy-key",
+                "compat": {
+                    "supportsDeveloperRole": False,
+                    "supportsReasoningEffort": False,
+                    "supportsUsageInStreaming": True,
+                },
+                "models": [
+                    {
+                        "id": model,
+                        "name": "Human in the seat",
+                        "reasoning": False,
+                        "input": ["text"],
+                        "contextWindow": 200000,
+                        "maxTokens": 16000,
+                        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+                    }
+                ],
+            }
+        }
+    }
     _put(dest / "models.json", json.dumps(models, indent=2) + "\n")
     settings = {"defaultProvider": "seat", "defaultModel": model, "quietStartup": True}
     _put(dest / "settings.json", json.dumps(settings, indent=2) + "\n")
-    cmd = (f"PI_CODING_AGENT_DIR={shlex.quote(str(dest))} PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 "
-           f"pi --provider seat --model {model}")
+    cmd = (
+        f"PI_CODING_AGENT_DIR={shlex.quote(str(dest))} PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 "
+        f"pi --provider seat --model {model}"
+    )
     return {"dir": str(dest), "port": port, "command": cmd}
 
 
 # ---------------------------------------------------------------- Codex CLI
 
-CODEX_MODEL = "gpt-5.5"  # a slug Codex ships metadata for, so it sends its full tool set (apply_patch...)
+CODEX_MODEL = (
+    "gpt-5.5"  # a slug Codex ships metadata for, so it sends its full tool set (apply_patch...)
+)
 
 
 def codex_default_dir() -> Path:
@@ -98,6 +119,10 @@ stream_idle_timeout_ms = 3600000
 '''
     _put(dest / "config.toml", toml)
     env = f"CODEX_HOME={shlex.quote(str(dest))} SEAT_API_KEY=seat-dummy-key"
-    return {"dir": str(dest), "port": port, "model": model,
-            "interactive": f"{env} codex",
-            "exec": f'{env} codex exec --skip-git-repo-check "your prompt" </dev/null'}
+    return {
+        "dir": str(dest),
+        "port": port,
+        "model": model,
+        "interactive": f"{env} codex",
+        "exec": f'{env} codex exec --skip-git-repo-check "your prompt" </dev/null',
+    }

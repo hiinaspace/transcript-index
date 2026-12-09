@@ -55,11 +55,22 @@ def canned(request: dict, kind: str = "") -> dict:
     memory consolidation expects the model to edit files with tools, so with no tool call it
     changes nothing, records a failed job (status failed_invalid_artifacts) and retries after a back-off.
     Checked against Codex 0.171 with a plain "ok" reply; the canned text is the same kind of reply."""
-    fmt = ((request.get("params") or {}).get("text") or {}).get("format") if isinstance(
-        (request.get("params") or {}).get("text"), dict) else None
+    fmt = (
+        ((request.get("params") or {}).get("text") or {}).get("format")
+        if isinstance((request.get("params") or {}).get("text"), dict)
+        else None
+    )
     if isinstance(fmt, dict) and fmt.get("type") == "json_schema":
         import json
+
         text = json.dumps(_from_schema(fmt.get("schema")))
     else:
         text = "Nothing to do."
-    return {"text": text, "reasoning": "", "tool_calls": [], "finish_reason": "stop", "delay_ms": 0, "error": None}
+    return {
+        "text": text,
+        "reasoning": "",
+        "tool_calls": [],
+        "finish_reason": "stop",
+        "delay_ms": 0,
+        "error": None,
+    }

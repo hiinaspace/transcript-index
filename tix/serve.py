@@ -31,7 +31,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import db, query, rooms as roomsmod
+from . import db, query
+from . import rooms as roomsmod
 from .query import BadRequest
 
 WEB = Path(__file__).parent / "web"
@@ -161,10 +162,13 @@ def handle_api(con: sqlite3.Connection, path: str, qs: dict, rooms=None) -> dict
     if path == "/api/children":
         t0, t1 = parse_window(qs)
         width = _num(qs, "width", 200, 4000, integer=True)
-        roots = (_one(qs, "roots", required=True) or "").split(",")
+        raw_roots: str = _one(qs, "roots", required=True) or ""
+        roots: list[str] = [*raw_roots.split(",")]
         if len(roots) > 50 or not all(SID_RE.match(r) for r in roots):
             raise BadRequest("bad roots")
-        return query.children(con, roots, t0, t1, width, long_wait, lod=parse_lod(qs), **parse_view(qs, t0, t1))
+        return query.children(
+            con, roots, t0, t1, width, long_wait, lod=parse_lod(qs), **parse_view(qs, t0, t1)
+        )
     raise BadRequest("unknown endpoint")
 
 
@@ -189,7 +193,12 @@ class App:
         return tuple(out)
 
     def api(self, path: str, qs: dict) -> bytes:
-        key = (path, tuple(sorted((k, tuple(v)) for k, v in qs.items())), self.stamp(), roomsmod.stamp(self.vault))
+        key = (
+            path,
+            tuple(sorted((k, tuple(v)) for k, v in qs.items())),
+            self.stamp(),
+            roomsmod.stamp(self.vault),
+        )
         with self.lock:
             hit = self.cache.get(key)
             if hit is not None:
@@ -199,7 +208,9 @@ class App:
         try:
             if not query.have_states(con):
                 raise BadRequest("this store has no states table: run `tix states --rebuild`")
-            body = json.dumps(handle_api(con, path, qs, roomsmod.load_rooms(self.vault)), separators=(",", ":")).encode()
+            body = json.dumps(
+                handle_api(con, path, qs, roomsmod.load_rooms(self.vault)), separators=(",", ":")
+            ).encode()
         finally:
             con.close()
         with self.lock:
@@ -221,7 +232,12 @@ def allowed_hosts(bind: str, extra=()) -> frozenset:
     """Host names the viewer answers to: loopback names, the --host address, --allow-host names.
     A browser attack that points a hostile name at this server (DNS rebinding) sends that name
     in Host, so anything else is refused."""
-    names = {"localhost", "127.0.0.1", "[::1]", host_name(bind) if not bind.startswith("::") else f"[{bind}]"}
+    names = {
+        "localhost",
+        "127.0.0.1",
+        "[::1]",
+        host_name(bind) if not bind.startswith("::") else f"[{bind}]",
+    }
     names |= {host_name(x) for x in extra}
     return frozenset(n for n in names if n)
 
@@ -233,9 +249,9 @@ def make_handler(app: App, allowed: frozenset | None = None):
         protocol_version = "HTTP/1.1"
         server_version = "tix"
 
-        def log_message(self, fmt, *args):  # quiet: no transcript text in logs anyway
+        def log_message(self, format, *args):  # quiet: no transcript text in logs anyway
             if os.environ.get("TIX_SERVE_LOG"):
-                super().log_message(fmt, *args)
+                super().log_message(format, *args)
 
         def _send(self, code: int, body: bytes, ctype: str, extra=None):
             if len(body) > 1500 and "gzip" in self.headers.get("Accept-Encoding", ""):
@@ -295,10 +311,15 @@ def main(db_path, host="127.0.0.1", port=8765, allow_hosts=(), vault=None):
         if n == 0:
             print("warning: states is empty; run `tix states --rebuild`", file=sys.stderr)
     con.close()
-    srv = ThreadingHTTPServer((host, port), make_handler(App(str(db_path), roomsmod.vault_path(vault)), allowed_hosts(host, allow_hosts)))
+    srv = ThreadingHTTPServer(
+        (host, port),
+        make_handler(
+            App(str(db_path), roomsmod.vault_path(vault)), allowed_hosts(host, allow_hosts)
+        ),
+    )
     srv.daemon_threads = True
     print(f"tix serve: http://{host}:{srv.server_address[1]}/", file=sys.stderr, flush=True)
-    try:
+    try:  # noqa: SIM105
         srv.serve_forever()
     except KeyboardInterrupt:
         pass

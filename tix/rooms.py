@@ -68,12 +68,14 @@ def load_rooms(vault: Path | None) -> list[dict]:
             continue
         try:
             order = float(fm.get("order", 1e9))
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             order = 1e9
         if not math.isfinite(order):  # NaN/Infinity would serialize as non-JSON
             order = 1e9
         title = fm.get("title") if isinstance(fm.get("title"), str) else f.stem
-        rooms.append({"slug": f.stem, "title": title or f.stem, "order": order, "projects": projects})
+        rooms.append(
+            {"slug": f.stem, "title": title or f.stem, "order": order, "projects": projects}
+        )
     rooms.sort(key=lambda r: (r["order"], r["slug"]))
     return rooms
 

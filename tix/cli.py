@@ -88,7 +88,9 @@ def cmd_remap(a):
         for sid, op, oh, np_, nh in changes:
             if oh == "parent" or nh == "denied":
                 continue
-            print(f"{sid[:28]:28} {op or '-'}/{oh or '-'} -> {np_ or '-'}/{nh}  {(titles.get(sid) or '')[:60]}")
+            print(
+                f"{sid[:28]:28} {op or '-'}/{oh or '-'} -> {np_ or '-'}/{nh}  {(titles.get(sid) or '')[:60]}"
+            )
 
 
 def cmd_util(a):
@@ -120,14 +122,18 @@ def cmd_seat(a):
 
     if a.seat_cmd == "codex-config":
         r = piconfig.write_codex(a.dir or piconfig.codex_default_dir(), a.port)
-        print(f"wrote {r['dir']}/config.toml (Codex config only; ~/.codex is not touched, no login used)")
+        print(
+            f"wrote {r['dir']}/config.toml (Codex config only; ~/.codex is not touched, no login used)"
+        )
         print("interactive:\n  " + r["interactive"])
         print("one shot:\n  " + r["exec"])
         return
     if a.seat_cmd == "pi-config":
         dest = a.dir or piconfig.default_dir()
         r = piconfig.write(dest, a.port)
-        print(f"wrote {r['dir']}/models.json and settings.json (pi config only; nothing else touched)")
+        print(
+            f"wrote {r['dir']}/models.json and settings.json (pi config only; nothing else touched)"
+        )
         print("start pi (needs `npm install @mariozechner/pi-coding-agent` somewhere; see README):")
         print(r["command"])
         return
@@ -137,11 +143,23 @@ def cmd_seat(a):
         from .seat import upstream
 
         try:
-            up = upstream.Config(a.upstream, a.upstream_model, a.upstream_key_env, a.upstream_timeout)
+            up = upstream.Config(
+                a.upstream, a.upstream_model, a.upstream_key_env, a.upstream_timeout
+            )
         except ValueError as e:
             raise SystemExit(f"tix seat: {e}") from None
-    server.main(a.host, a.port, a.script, a.allow_host, cfg, answer_timeout=a.timeout,
-                upstream_cfg=up, mode=a.break_mode, pattern=a.break_tool, side_policy=a.side)
+    server.main(
+        a.host,
+        a.port,
+        a.script,
+        a.allow_host,
+        cfg,
+        answer_timeout=a.timeout,
+        upstream_cfg=up,
+        mode=a.break_mode,
+        pattern=a.break_tool,
+        side_policy=a.side,
+    )
 
 
 GROUPS = report.GROUPS
@@ -716,7 +734,9 @@ def main(argv=None):
         "states", help="the materialized per-thread state partition (table `states`)"
     )
     s.add_argument("--rebuild", action="store_true", help="recompute from spans")
-    s.add_argument("--days", type=int, help="with --rebuild: only sessions that ended in the last N days")
+    s.add_argument(
+        "--days", type=int, help="with --rebuild: only sessions that ended in the last N days"
+    )
     s.set_defaults(f=cmd_states)
 
     s = sub.add_parser("serve", help="local web viewer: zoomable Gantt over the states table")
@@ -736,32 +756,71 @@ def main(argv=None):
     )
     s.set_defaults(f=cmd_serve)
 
-    s = sub.add_parser("seat", help="sit in the model's seat for a terminal agent harness (pi), no LLM")
+    s = sub.add_parser(
+        "seat", help="sit in the model's seat for a terminal agent harness (pi), no LLM"
+    )
     ss = s.add_subparsers(dest="seat_cmd", required=True)
     x = ss.add_parser("serve", help="fake model server + debugger page (loopback)")
     x.add_argument("--host", default="127.0.0.1")
     x.add_argument("--port", type=int, default=8791)
     x.add_argument("--allow-host", action="append", default=[], metavar="NAME")
-    x.add_argument("--script", metavar="FILE", help="JSON list of replies; answers turns with no human")
+    x.add_argument(
+        "--script", metavar="FILE", help="JSON list of replies; answers turns with no human"
+    )
     x.add_argument("--config-dir", help="pi config dir to show in the page's start command")
     x.add_argument("--timeout", type=float, default=3600.0, help="seconds to wait for an answer")
-    x.add_argument("--upstream", metavar="URL", help="OpenAI-compatible chat-completions base, e.g. http://host:8080/v1; "
-                   "requests can then be sent to that model from the page")
-    x.add_argument("--upstream-model", default="", help="model name to send (default: the first one /models lists)")
-    x.add_argument("--upstream-key-env", default="", metavar="VAR",
-                   help="environment variable holding the upstream API key (never written anywhere)")
-    x.add_argument("--upstream-timeout", type=float, default=600.0, help="seconds of upstream silence before giving up")
-    x.add_argument("--break", dest="break_mode", choices=["all", "reply", "tool", "free"], default="all",
-                   help="all: stop on every request and reply; reply: replies only; tool: replies with a tool call; free: never")
-    x.add_argument("--break-tool", default="", metavar="PATTERN", help="with --break tool: only tool names matching this glob")
-    x.add_argument("--side", choices=["hold", "auto", "model"], default=None,
-                   help="what to do with a harness's own housekeeping calls (title, memory consolidation): hold them, "
-                   "answer them with a minimal reply, or send them to the upstream unstopped (default: model with "
-                   "--upstream, else auto)")
-    x = ss.add_parser("pi-config", help="write an isolated pi config dir and print the launch command")
+    x.add_argument(
+        "--upstream",
+        metavar="URL",
+        help="OpenAI-compatible chat-completions base, e.g. http://host:8080/v1; "
+        "requests can then be sent to that model from the page",
+    )
+    x.add_argument(
+        "--upstream-model",
+        default="",
+        help="model name to send (default: the first one /models lists)",
+    )
+    x.add_argument(
+        "--upstream-key-env",
+        default="",
+        metavar="VAR",
+        help="environment variable holding the upstream API key (never written anywhere)",
+    )
+    x.add_argument(
+        "--upstream-timeout",
+        type=float,
+        default=600.0,
+        help="seconds of upstream silence before giving up",
+    )
+    x.add_argument(
+        "--break",
+        dest="break_mode",
+        choices=["all", "reply", "tool", "free"],
+        default="all",
+        help="all: stop on every request and reply; reply: replies only; tool: replies with a tool call; free: never",
+    )
+    x.add_argument(
+        "--break-tool",
+        default="",
+        metavar="PATTERN",
+        help="with --break tool: only tool names matching this glob",
+    )
+    x.add_argument(
+        "--side",
+        choices=["hold", "auto", "model"],
+        default=None,
+        help="what to do with a harness's own housekeeping calls (title, memory consolidation): hold them, "
+        "answer them with a minimal reply, or send them to the upstream unstopped (default: model with "
+        "--upstream, else auto)",
+    )
+    x = ss.add_parser(
+        "pi-config", help="write an isolated pi config dir and print the launch command"
+    )
     x.add_argument("--dir", help="default: a private dir under the system temp dir")
     x.add_argument("--port", type=int, default=8791)
-    x = ss.add_parser("codex-config", help="write an isolated CODEX_HOME and print the launch commands")
+    x = ss.add_parser(
+        "codex-config", help="write an isolated CODEX_HOME and print the launch commands"
+    )
     x.add_argument("--dir", help="default: a private dir under the runtime dir")
     x.add_argument("--port", type=int, default=8791)
     s.set_defaults(f=cmd_seat)
@@ -769,7 +828,9 @@ def main(argv=None):
     s = sub.add_parser("remap", help="recompute session -> vault project mapping")
     s.add_argument("--days", type=int, help="only sessions unmapped or active in the last N days")
     s.add_argument("--dry-run", action="store_true", help="change nothing; print what would move")
-    s.add_argument("--list", action="store_true", help="with --dry-run: one line per changed session")
+    s.add_argument(
+        "--list", action="store_true", help="with --dry-run: one line per changed session"
+    )
     s.set_defaults(f=cmd_remap)
 
     s = sub.add_parser("stats")

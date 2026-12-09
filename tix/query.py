@@ -14,6 +14,7 @@ import json
 import re
 import sqlite3
 from collections import defaultdict
+from typing import Any
 
 from . import util
 
@@ -32,7 +33,9 @@ VOCAB = [
 VI = {s: i for i, s in enumerate(VOCAB)}
 NO_PROJECT = "(no project)"
 BRIEF_MIN_ACTIVE_S = 120
-RAW_MAX_RECTS = 3000  # raw states are sent only up to this many (level fine); above it rows are binned
+RAW_MAX_RECTS = (
+    3000  # raw states are sent only up to this many (level fine); above it rows are binned
+)
 RECT_BUDGET = 6000  # hard ceiling on rectangles per response (binned mode shrinks to fit)
 
 # Level of detail, decided from seconds per pixel of the drawn range (and pinnable by the client).
@@ -52,6 +55,7 @@ def level_for(spp: float, pin: str | None = None) -> str:
     if pin in LEVELS:
         return pin
     return "coarse" if spp >= COARSE_MIN_SPP else "fine" if spp < FINE_MAX_SPP else "medium"
+
 
 # `s.state` classified for a given :long (seconds): waiting on S splits into wait_s / park.
 KIND_SQL = (
@@ -91,11 +95,7 @@ def window_threads(
     """Threads (sessions with states) that live in [lo, hi], with root and project resolved
     as `tix util` does: a thread's root is found by walking parents that are themselves in
     the window; an unmapped thread takes its parent's project."""
-    extra = (
-        " AND EXISTS (SELECT 1 FROM states x WHERE x.sid = s.sid)"
-        if require_states
-        else ""
-    )
+    extra = " AND EXISTS (SELECT 1 FROM states x WHERE x.sid = s.sid)" if require_states else ""
     rows = con.execute(
         "SELECT sid, parent_sid, kind, service, project, title, unixepoch(started), unixepoch(ended)"
         " FROM sessions s WHERE unixepoch(started) <= ? AND unixepoch(ended) >= ?" + extra,
@@ -283,7 +283,8 @@ def bins(con, t0, t1, n, long_wait, project=None, service=None, q=None, with_tok
 
 
 def union_seconds(ivs: list[tuple[float, float]]) -> float:
-    total, cur, end = 0.0, None, None
+    total, end = 0.0, 0.0
+    cur: float | None = None
     for a, b in sorted(ivs):
         if cur is None or a > end:
             if cur is not None:
@@ -314,9 +315,9 @@ def col_runs(segs, lo: float, cs: float, ncols: int):
         d = acc[c]
         act = {k: v for k, v in d.items() if k in ACTIVE}
         if act and sum(act.values()) >= 0.1 * cs:
-            st = max(act, key=act.get)
+            st = max(act, key=lambda k: act[k])
         else:
-            st = max(d, key=d.get)
+            st = max(d, key=lambda k: d[k])
         if runs and runs[-1][2] == st and runs[-1][1] == c:
             runs[-1][1] = c + 1
         else:
@@ -386,7 +387,9 @@ def _active(segs):
     return [(a, b) for a, b, st, _n in segs if st in ACTIVE and b > a]
 
 
-MAX_PROJECTS = 100  # project groups returned, by wall hours; the rest are counted in `more_projects`
+MAX_PROJECTS = (
+    100  # project groups returned, by wall hours; the rest are counted in `more_projects`
+)
 
 
 def sel_metrics(ivs, sel) -> tuple[int, int]:
@@ -464,8 +467,11 @@ def rows(
     for sid in vis:
         groups[tm[sid]["root"]].append(sid)
 
-    def clip(ivs):
-        return [(max(a, v0), min(b, v1)) for a, b in ivs if b > v0 and a < v1]
+    vlo: float = t0 if v0 is None else v0  # closure-visible narrowed copies
+    vhi: float = t1 if v1 is None else v1
+
+    def clip(ivs: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        return [(max(a, vlo), min(b, vhi)) for a, b in ivs if b > vlo and a < vhi]
 
     act = {sid: clip(_active(by[sid])) for sid in vis}
     projects: dict[str, dict] = {}
@@ -589,7 +595,9 @@ def rows(
 
     cap, ncols = max_rows, max(20, width // 2)
     select(cap)
-    n_raw = sum(len(by.get(r["root"], [])) for p in projects.values() if "show" in p for r in p["show"])
+    n_raw = sum(
+        len(by.get(r["root"], [])) for p in projects.values() if "show" in p for r in p["show"]
+    )
     raw = level == "fine" and n_raw <= RAW_MAX_RECTS
     while True:
         out_projects, total, cs = build(ncols, raw)
@@ -662,7 +670,9 @@ def assign_rooms(names: list[str], rooms: list[dict] | None) -> list[tuple[dict,
     out, used = [], set()
     for r in rooms:
         mine = [
-            n for n in dict.fromkeys(r["projects"]) if n in have and n not in used and n != NO_PROJECT
+            n
+            for n in dict.fromkeys(r["projects"])
+            if n in have and n not in used and n != NO_PROJECT
         ]
         used.update(mine)
         if mine:
@@ -671,7 +681,9 @@ def assign_rooms(names: list[str], rooms: list[dict] | None) -> list[tuple[dict,
     if rest:
         out.append(({"slug": "other", "id": "g:other", "title": OTHER_ROOM}, rest))
     if NO_PROJECT in have:
-        out.append(({"slug": "no-project", "id": "g:no-project", "title": NO_PROJECT}, [NO_PROJECT]))
+        out.append(
+            ({"slug": "no-project", "id": "g:no-project", "title": NO_PROJECT}, [NO_PROJECT])
+        )
     return out
 
 
@@ -686,7 +698,7 @@ def rows_coarse(con, t0, t1, width, long_wait, project, service, q, v0, v1, sel,
     idx = _index_for(con, t0, t1)
     ncols = max(20, min(1000, width // COARSE_COL_PX))
     cs = (t1 - t0) / ncols
-    P: dict[str, dict] = {}
+    P: dict[str, dict[str, Any]] = {}
     seen_v: dict[str, set] = defaultdict(set)
     sid_proj: dict[str, str] = {}
     for sid, t in tm.items():
@@ -702,7 +714,15 @@ def rows_coarse(con, t0, t1, width, long_wait, project, service, q, v0, v1, sel,
             continue
         p = P.get(name)
         if p is None:
-            p = P[name] = {"cols": {}, "ivs": [], "agent": 0.0, "st": [0.0, 0.0, 0.0], "roots": set(), "subs": set()}
+            fresh: dict[str, Any] = {
+                "cols": {},
+                "ivs": [],
+                "agent": 0.0,
+                "st": [0.0, 0.0, 0.0],
+                "roots": set(),
+                "subs": set(),
+            }
+            p = P[name] = fresh
         a, b = max(a, t0), min(b, t1)
         k = kidx[st]
         cols = p["cols"]
@@ -725,7 +745,7 @@ def rows_coarse(con, t0, t1, width, long_wait, project, service, q, v0, v1, sel,
                 p["subs"].add(sid)
             seen_v[name].add(sid)
     vis = {n: p for n, p in P.items() if p["ivs"]}
-    for n, p in vis.items():
+    for n, p in vis.items():  # noqa: B007
         p["sel"] = []
     if sel:  # selection activity of every thread, independent of the drawn and visible windows
         for sid, ivs in sel_active(con, tm, keep, sel, long_wait).items():
@@ -753,7 +773,7 @@ def rows_coarse(con, t0, t1, width, long_wait, project, service, q, v0, v1, sel,
     total = sum(len(r) for r in runs.values())
     out_rooms = []
     for room, names in assign_rooms(order, rooms):
-        prj = []
+        prj: list[dict[str, Any]] = []
         for n in names:
             p = vis[n]
             po = {
@@ -762,7 +782,10 @@ def rows_coarse(con, t0, t1, width, long_wait, project, service, q, v0, v1, sel,
                 "agent": round(p["agent"]),
                 "roots": len(p["roots"]),
                 "n_sub": len(p["subs"]),
-                "st": {k: round(p["st"][i]) for i, k in enumerate(("inference", "tool", "wait_background"))},
+                "st": {
+                    k: round(p["st"][i])
+                    for i, k in enumerate(("inference", "tool", "wait_background"))
+                },
                 "iv": runs[n],
             }
             if sel:
@@ -771,7 +794,8 @@ def rows_coarse(con, t0, t1, width, long_wait, project, service, q, v0, v1, sel,
         ivs = [iv for n in names for iv in vis[n]["ivs"]]
         ro = {
             "slug": room["slug"],
-            "id": room.get("id") or "v:" + room["slug"],  # generated rooms can't collide with vault slugs
+            "id": room.get("id")
+            or "v:" + room["slug"],  # generated rooms can't collide with vault slugs
             "title": room["title"],
             "wall": round(union_seconds(ivs)),
             "wall_sum": sum(x["wall"] for x in prj),
@@ -798,14 +822,15 @@ def rows_coarse(con, t0, t1, width, long_wait, project, service, q, v0, v1, sel,
     }
 
 
-
 _SID = re.compile(r"^[A-Za-z0-9:_.\-]{1,200}$")
 
 
 MAX_CHILDREN = 400
 
 
-def children(con, roots: list[str], t0, t1, width, long_wait, v0=None, v1=None, sel=None, lod=None) -> dict:
+def children(
+    con, roots: list[str], t0, t1, width, long_wait, v0=None, v1=None, sel=None, lod=None
+) -> dict:
     """Subagent threads under each given root session, as rows. Only threads with a state in
     the visible window [v0, v1] (default [t0, t1]) get a row."""
     v0 = t0 if v0 is None else v0
@@ -814,7 +839,9 @@ def children(con, roots: list[str], t0, t1, width, long_wait, v0=None, v1=None, 
         if not _SID.match(r):
             raise BadRequest("bad root id")
     kids: dict[str, list[str]] = defaultdict(list)
-    for sid, par in con.execute("SELECT sid, parent_sid FROM sessions WHERE parent_sid IS NOT NULL"):
+    for sid, par in con.execute(
+        "SELECT sid, parent_sid FROM sessions WHERE parent_sid IS NOT NULL"
+    ):
         kids[par].append(sid)
     desc: dict[str, list[str]] = {}
     for r in roots:
@@ -875,7 +902,13 @@ def children(con, roots: list[str], t0, t1, width, long_wait, v0=None, v1=None, 
                     "title": (m[1] if m else None) or "(untitled)",
                     "t0": m[2] if m else by[s][0][0],
                     "wall": round(
-                        union_seconds([(max(a, v0), min(b, v1)) for a, b in _active(by[s]) if b > v0 and a < v1])
+                        union_seconds(
+                            [
+                                (max(a, v0), min(b, v1))
+                                for a, b in _active(by[s])
+                                if b > v0 and a < v1
+                            ]
+                        )
                     ),
                     "cs": None if raw else cs,
                     "iv": rects,
@@ -915,6 +948,13 @@ def meta(con, rooms=None) -> dict:
         "projects": projects,
         "services": services,
         "tz": "America/Denver",
-        "rooms": [{"slug": r["slug"], "title": r["title"], "order": r["order"], "projects": r["projects"]} for r in rooms or []],
-        "lod": {"levels": list(LEVELS), "coarse_min_spp": COARSE_MIN_SPP, "fine_max_spp": FINE_MAX_SPP},
+        "rooms": [
+            {"slug": r["slug"], "title": r["title"], "order": r["order"], "projects": r["projects"]}
+            for r in rooms or []
+        ],
+        "lod": {
+            "levels": list(LEVELS),
+            "coarse_min_spp": COARSE_MIN_SPP,
+            "fine_max_spp": FINE_MAX_SPP,
+        },
     }

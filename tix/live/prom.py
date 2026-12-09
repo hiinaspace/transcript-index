@@ -20,10 +20,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
 from .sitefile import Box, Site
 
-NET_SKIP = 'lo|veth.*|docker.*|br-.*|cni.*|flannel.*|cali.*|virbr.*'
+NET_SKIP = "lo|veth.*|docker.*|br-.*|cni.*|flannel.*|cali.*|virbr.*"
 
 
 def _lbl(*parts: str) -> str:
@@ -40,12 +41,16 @@ def default_queries(box: Box) -> dict[str, str]:
         q["up"] = f"min(up{_lbl(sel)})"
         idle = _lbl('mode="idle"', sel)
         q["cpu"] = f"1 - avg(rate(node_cpu_seconds_total{idle}[1m]))"
-        q["mem"] = f"1 - sum(node_memory_MemAvailable_bytes{_lbl(sel)}) / sum(node_memory_MemTotal_bytes{_lbl(sel)})"
+        q["mem"] = (
+            f"1 - sum(node_memory_MemAvailable_bytes{_lbl(sel)}) / sum(node_memory_MemTotal_bytes{_lbl(sel)})"
+        )
         nic = _lbl(f'device!~"{NET_SKIP}"', sel)
         q["rx"] = f"sum(rate(node_network_receive_bytes_total{nic}[1m]))"
     if box.kind == "gpu" and gsel:
         q["gpu"] = f"avg(nvidia_smi_utilization_gpu_ratio{_lbl(gsel)})"
-        q["vram"] = f"sum(nvidia_smi_memory_used_bytes{_lbl(gsel)}) / sum(nvidia_smi_memory_total_bytes{_lbl(gsel)})"
+        q["vram"] = (
+            f"sum(nvidia_smi_memory_used_bytes{_lbl(gsel)}) / sum(nvidia_smi_memory_total_bytes{_lbl(gsel)})"
+        )
     return q
 
 
@@ -63,17 +68,19 @@ def fetch(url: str, query: str, timeout: float) -> float | None:
     """One instant query -> the first sample as a float, or None (no series, NaN, odd shape).
     Network and HTTP failures raise OSError/ValueError for the caller to count."""
     u = url.rstrip("/") + "/api/v1/query?" + urllib.parse.urlencode({"query": query})
-    with urllib.request.urlopen(urllib.request.Request(u, headers={"Accept": "application/json"}), timeout=timeout) as r:
+    with urllib.request.urlopen(
+        urllib.request.Request(u, headers={"Accept": "application/json"}), timeout=timeout
+    ) as r:
         d = json.loads(r.read(1 << 20))
     if not isinstance(d, dict) or d.get("status") != "success":
         raise ValueError("query failed")
     res = (d.get("data") or {}).get("result")
     if not isinstance(res, list) or not res:
         return None
-    v = res[0].get("value") if isinstance(res[0], dict) else None
+    v: Any = res[0].get("value") if isinstance(res[0], dict) else None
     try:
         x = float(v[1])
-    except (TypeError, ValueError, IndexError):
+    except TypeError, ValueError, IndexError:
         return None
     return x if math.isfinite(x) else None
 
@@ -88,7 +95,7 @@ def collect(url: str, site: Site, timeout: float = 3.0, fetcher=None) -> dict:
         bid, k, q = job
         try:
             return bid, k, fetcher(url, q, timeout)
-        except (OSError, ValueError, urllib.error.URLError):
+        except OSError, ValueError, urllib.error.URLError:
             failed["n"] += 1
             return bid, k, None
 
@@ -111,12 +118,16 @@ def collect(url: str, site: Site, timeout: float = 3.0, fetcher=None) -> dict:
                 m[k] = min(1.0, max(0.0, m[k]))
         if m.get("pods") is not None:
             m["pods"] = max(0, int(round(m["pods"])))
-        m["nodata"] = all(m.get(k) is None for k in ("cpu", "mem", "gpu", "vram", "rx", "pods", "up"))
+        m["nodata"] = all(
+            m.get(k) is None for k in ("cpu", "mem", "gpu", "vram", "rx", "pods", "up")
+        )
     return out
 
 
 class Poller(threading.Thread):
-    def __init__(self, url: str, site: Site, push, interval: float = 10.0, timeout: float = 3.0, fetcher=None):
+    def __init__(
+        self, url: str, site: Site, push, interval: float = 10.0, timeout: float = 3.0, fetcher=None
+    ):
         super().__init__(daemon=True)
         self.url, self.site, self.push = url, site, push
         self.interval, self.timeout, self.fetcher = interval, timeout, fetcher
@@ -125,7 +136,7 @@ class Poller(threading.Thread):
     def run(self) -> None:
         while not self.stop_ev.is_set():
             t0 = time.time()
-            try:
+            try:  # noqa: SIM105
                 self.push(collect(self.url, self.site, self.timeout, self.fetcher), "prom")
             except Exception:  # noqa: BLE001 - a bad round must never kill the poller
                 pass

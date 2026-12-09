@@ -7,6 +7,7 @@ usage: seat_demo.py OUT_DIR WRAP_URL [CHROME]
 Waits poll the seat's /api/turns and the tmux pane, never fixed sleeps. Marks bracket the model
 waits so camera.py can compress them:  --speed wait_a0:wait_a1:6 ...
 """
+
 import json
 import re
 import subprocess
@@ -19,15 +20,18 @@ from demokit import Rec
 out, wrap = sys.argv[1], sys.argv[2]
 chrome = sys.argv[3] if len(sys.argv) > 3 else None
 SEAT = "http://127.0.0.1:8791"
-TERM = (430, 640)               # a blank spot in the terminal pane, for focusing it
+TERM = (430, 640)  # a blank spot in the terminal pane, for focusing it
 SEAT_TOP = (864, 0, 1056, 594)  # camera rects, CSS px
 SEAT_BOT = (864, 596, 1056, 484)
 SEAT_STRIP = (864, 0, 1056, 70)
 
 
 def api(path, data=None):
-    req = urllib.request.Request(SEAT + path, data=json.dumps(data).encode() if data is not None else None,
-                                 headers={"content-type": "application/json"})
+    req = urllib.request.Request(
+        SEAT + path,
+        data=json.dumps(data).encode() if data is not None else None,
+        headers={"content-type": "application/json"},
+    )
     return json.load(urllib.request.urlopen(req, timeout=10))
 
 
@@ -41,13 +45,16 @@ def until(fn, timeout, what):
         v = fn()
         if v:
             return v
-        r.hold(0.4)  # not time.sleep: keeps Playwright's loop running so screencast frames are acked
+        r.hold(
+            0.4
+        )  # not time.sleep: keeps Playwright's loop running so screencast frames are acked
     raise TimeoutError(what)
 
 
 def pane():
-    return subprocess.run(["tmux", "-L", "demo", "capture-pane", "-p", "-t", "demo"],
-                          capture_output=True, text=True).stdout
+    return subprocess.run(
+        ["tmux", "-L", "demo", "capture-pane", "-p", "-t", "demo"], capture_output=True, text=True
+    ).stdout
 
 
 def main_turns():
@@ -88,14 +95,14 @@ with Rec(out, wrap, chrome=chrome, wait=2) as r:
     r.hold(3.5)
     r.focus(rect=SEAT_TOP)
     r.hold(1.0)
-    r.click_el(seat.get_by_text("System prompt").first)    # what Codex really sent: 28k chars of it
+    r.click_el(seat.get_by_text("System prompt").first)  # what Codex really sent: 28k chars of it
     r.hold(1.5)
     r.move(1390, 420)
     r.wheel(700, steps=30, dur=2.0)
     r.hold(1.5)
     r.wheel(-700, steps=20, dur=1.0)
     r.click_el(seat.get_by_text("System prompt").first)
-    tools = seat.get_by_text(re.compile(r"^Tools \(\d+\)"))     # and the tools it offered the model
+    tools = seat.get_by_text(re.compile(r"^Tools \(\d+\)"))  # and the tools it offered the model
     r.click_el(tools.first)
     r.hold(3.0)
     r.click_el(tools.first)
@@ -110,7 +117,7 @@ with Rec(out, wrap, chrome=chrome, wait=2) as r:
     r.mark("wait_b1")
     r.focus(rect=SEAT_BOT)
     r.hold(3.0)
-    r.click_el(seat.get_by_text("Reasoning").first)   # the model's own notes on the call
+    r.click_el(seat.get_by_text("Reasoning").first)  # the model's own notes on the call
     r.hold(3.0)
     r.click_el(seat.get_by_text("Reasoning").first)
     ta = seat.locator("textarea").nth(1)
@@ -126,7 +133,9 @@ with Rec(out, wrap, chrome=chrome, wait=2) as r:
     r.mark("wait_b3")
     r.focus(rect=SEAT_BOT)
     r.hold(2.5)
-    pick("free")      # first, so a third call that arrives meanwhile is not held; then release the held one
+    pick(
+        "free"
+    )  # first, so a third call that arrives meanwhile is not held; then release the held one
     r.click_el(seat.get_by_role("button", name="Release unchanged"))
     r.focus()
     r.mark("wait_b4")

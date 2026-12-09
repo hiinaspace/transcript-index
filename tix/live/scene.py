@@ -49,8 +49,15 @@ def room_for(label: str, cwd: str, rooms: list[dict], vault=None) -> str:
 
 def public_rooms(rooms: list[dict], control: bool = False) -> list[dict]:
     """Rooms for the page, always ending with the lobby; with a vault, the control room before it."""
-    out = [{"slug": r["slug"], "title": r["title"], "projects": list(r["projects"]),
-            **({"control": True} if r.get("control") else {})} for r in rooms]
+    out = [
+        {
+            "slug": r["slug"],
+            "title": r["title"],
+            "projects": list(r["projects"]),
+            **({"control": True} if r.get("control") else {}),
+        }
+        for r in rooms
+    ]
     if control and not any(r["slug"] == CONTROL for r in out):
         out.append({"slug": CONTROL, "title": "control room", "projects": [], "control": True})
     out.append({"slug": "lobby", "title": "lobby", "projects": []})

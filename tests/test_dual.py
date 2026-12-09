@@ -24,10 +24,14 @@ from tix.seat import piconfig, server
 PI = os.environ.get("TIX_SEAT_PI")
 NODE = os.environ.get("TIX_DUAL_NODE")
 DUAL = Path(__file__).resolve().parent.parent / "dual"
-ANSI = re.compile(r"\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b_[^\x1b]*\x1b\\|\x1b[()][A-Z0-9]|\x1b[=>]")
+ANSI = re.compile(
+    r"\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b_[^\x1b]*\x1b\\|\x1b[()][A-Z0-9]|\x1b[=>]"
+)
 
 needs = pytest.mark.skipif(
-    not (PI and NODE and shutil.which(PI) and shutil.which(NODE) and (DUAL / "node_modules").is_dir()),
+    not (
+        PI and NODE and shutil.which(PI) and shutil.which(NODE) and (DUAL / "node_modules").is_dir()
+    ),
     reason="set TIX_SEAT_PI and TIX_DUAL_NODE and run `npm install` in dual/",
 )
 needs_node = pytest.mark.skipif(
@@ -38,9 +42,22 @@ needs_node = pytest.mark.skipif(
 
 def _req(text, system="you are inside box"):
     msgs = [{"role": "user", "text": text}]
-    return {"messages": msgs, "tools": [{"name": "read", "description": "read a file", "parameters": {
-        "type": "object", "required": ["path"], "properties": {"path": {"type": "string"}}}}],
-        "system": system, "raw": "{}"}
+    return {
+        "messages": msgs,
+        "tools": [
+            {
+                "name": "read",
+                "description": "read a file",
+                "parameters": {
+                    "type": "object",
+                    "required": ["path"],
+                    "properties": {"path": {"type": "string"}},
+                },
+            }
+        ],
+        "system": system,
+        "raw": "{}",
+    }
 
 
 class Pty:
@@ -95,14 +112,37 @@ def test_ip_drives_pi_through_the_seat(tmp_path):
     srv = server.start(seat)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     piconfig.write(tmp_path / "cfg", seat.port)
-    env = {"PATH": os.environ["PATH"], "HOME": str(home), "PI_CODING_AGENT_DIR": str(tmp_path / "cfg"),
-           "PI_OFFLINE": "1", "PI_SKIP_VERSION_CHECK": "1", "PI_TELEMETRY": "0", "TERM": "xterm-256color"}
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(home),
+        "PI_CODING_AGENT_DIR": str(tmp_path / "cfg"),
+        "PI_OFFLINE": "1",
+        "PI_SKIP_VERSION_CHECK": "1",
+        "PI_TELEMETRY": "0",
+        "TERM": "xterm-256color",
+    }
     pi_out = {}
     assert PI and NODE
 
     def run_pi():
-        p = subprocess.run([PI, "--provider", "seat", "--model", "seat", "--no-session", "-p", "count the lines in notes.txt"],
-                           cwd=work, env=env, capture_output=True, text=True, timeout=90)
+        assert PI is not None
+        p = subprocess.run(
+            [
+                PI,
+                "--provider",
+                "seat",
+                "--model",
+                "seat",
+                "--no-session",
+                "-p",
+                "count the lines in notes.txt",
+            ],
+            cwd=work,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
         pi_out["p"] = p
 
     ip = Pty([NODE, str(DUAL / "ip.mjs"), f"--url=http://127.0.0.1:{seat.port}"], env, work)
@@ -138,7 +178,10 @@ def test_ip_drives_pi_through_the_seat(tmp_path):
         msgs = turn2["request"]["messages"]
         assert [m["role"] for m in msgs] == ["user", "assistant", "tool", "tool"]
         assert [c["name"] for c in msgs[1]["tool_calls"]] == ["read", "bash"]
-        assert msgs[1]["tool_calls"][1]["arguments"] in ('{"command":"wc -l notes.txt"}', {"command": "wc -l notes.txt"})
+        assert msgs[1]["tool_calls"][1]["arguments"] in (
+            '{"command":"wc -l notes.txt"}',
+            {"command": "wc -l notes.txt"},
+        )
     finally:
         ip.close()
         seat.stop.set()
@@ -156,7 +199,9 @@ def test_ip_escapes_seat_text_and_survives_a_seat_restart(tmp_path):
     ip = Pty([NODE, str(DUAL / "ip.mjs"), f"--url=http://127.0.0.1:{seat.port}"], env, tmp_path)
     try:
         assert ip.wait("Waiting for the harness", 15), ip.text()
-        seat.store.add_turn(_req("first \x1b]0;pwned\x07 prompt\x1b[2J", system="sys \x1b]0;pwned2\x07"))
+        seat.store.add_turn(
+            _req("first \x1b]0;pwned\x07 prompt\x1b[2J", system="sys \x1b]0;pwned2\x07")
+        )
         assert ip.wait("first", 20), ip.text()
         assert b"\x1b]0;pwned" not in ip.raw
         ip.send("/system")

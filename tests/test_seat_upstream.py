@@ -20,26 +20,57 @@ def sse(obj) -> bytes:
 
 
 def chunk(delta, finish=None, **kw):
-    return {"id": "c", "object": "chat.completion.chunk", "model": "stub-model",
-            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}], **kw}
+    return {
+        "id": "c",
+        "object": "chat.completion.chunk",
+        "model": "stub-model",
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+        **kw,
+    }
 
 
 def text_stream(text="hello from the model", reasoning=""):
     out = [chunk({"role": "assistant", "content": ""})]
     if reasoning:
-        out += [chunk({"reasoning_content": reasoning[:4]}), chunk({"reasoning_content": reasoning[4:]})]
-    out += [chunk({"content": text[:5]}), chunk({"content": text[5:]}), chunk({}, "stop"),
-            {"id": "c", "choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}}]
+        out += [
+            chunk({"reasoning_content": reasoning[:4]}),
+            chunk({"reasoning_content": reasoning[4:]}),
+        ]
+    out += [
+        chunk({"content": text[:5]}),
+        chunk({"content": text[5:]}),
+        chunk({}, "stop"),
+        {
+            "id": "c",
+            "choices": [],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7},
+        },
+    ]
     return {"frames": out}
 
 
 def tool_stream(name="read", args='{"path":"a.txt"}', cid="call_up_1"):
-    return {"frames": [
-        chunk({"role": "assistant", "content": None, "tool_calls": [
-            {"index": 0, "id": cid, "type": "function", "function": {"name": name, "arguments": ""}}]}),
-        chunk({"tool_calls": [{"index": 0, "function": {"arguments": args[:6]}}]}),
-        chunk({"tool_calls": [{"index": 0, "function": {"arguments": args[6:]}}]}),
-        chunk({}, "tool_calls")]}
+    return {
+        "frames": [
+            chunk(
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": cid,
+                            "type": "function",
+                            "function": {"name": name, "arguments": ""},
+                        }
+                    ],
+                }
+            ),
+            chunk({"tool_calls": [{"index": 0, "function": {"arguments": args[:6]}}]}),
+            chunk({"tool_calls": [{"index": 0, "function": {"arguments": args[6:]}}]}),
+            chunk({}, "tool_calls"),
+        ]
+    }
 
 
 class Stub:
@@ -53,7 +84,7 @@ class Stub:
         class H(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
-            def log_message(self, *a):
+            def log_message(self, format, *args):
                 pass
 
             def do_GET(self):
@@ -65,7 +96,9 @@ class Stub:
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                stub.seen.append({"path": self.path, "body": body, "auth": self.headers.get("Authorization")})
+                stub.seen.append(
+                    {"path": self.path, "body": body, "auth": self.headers.get("Authorization")}
+                )
                 sc = stub.scenarios.pop(0) if stub.scenarios else text_stream("(stub exhausted)")
                 if sc.get("status"):
                     b = json.dumps({"error": {"message": sc.get("message", "boom")}}).encode()
@@ -101,7 +134,9 @@ class Stub:
 
         self.srv = Quiet(("127.0.0.1", 0), H)
         self.srv.daemon_threads = True
-        threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        threading.Thread(
+            target=self.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+        ).start()
         self.url = f"http://127.0.0.1:{self.srv.server_address[1]}/v1"
 
     def close(self):
@@ -141,7 +176,12 @@ def api(seat, path, body=None, headers=None):
     if body is None:
         c.request("GET", path, headers=headers or {})
     else:
-        c.request("POST", path, body=json.dumps(body), headers={"Content-Type": "application/json", **(headers or {})})
+        c.request(
+            "POST",
+            path,
+            body=json.dumps(body),
+            headers={"Content-Type": "application/json", **(headers or {})},
+        )
     r = c.getresponse()
     data = r.read()
     return r.status, (json.loads(data) if data[:1] in (b"{", b"[") else data)
@@ -195,10 +235,23 @@ def phase(seat, tid, ph, t=10.0):
 
 
 def chat_body(text="hi", **kw):
-    return {"model": "seat", "stream": True, "messages": [
-        {"role": "system", "content": "sys"}, {"role": "user", "content": text}],
-        "tools": [{"type": "function", "function": {"name": "read", "description": "d", "parameters": {
-            "type": "object", "properties": {"path": {"type": "string"}}}}}], "temperature": 0.5, **kw}
+    return {
+        "model": "seat",
+        "stream": True,
+        "messages": [{"role": "system", "content": "sys"}, {"role": "user", "content": text}],
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "read",
+                    "description": "d",
+                    "parameters": {"type": "object", "properties": {"path": {"type": "string"}}},
+                },
+            }
+        ],
+        "temperature": 0.5,
+        **kw,
+    }
 
 
 def chat_text(data: bytes) -> str:
@@ -213,29 +266,87 @@ def chat_text(data: bytes) -> str:
 # ---------------------------------------------------------------- the Responses -> chat mapping
 
 R_BODY = {
-    "model": "gpt-x", "stream": True, "tool_choice": "auto", "parallel_tool_calls": True, "store": False,
-    "reasoning": {"effort": "high"}, "include": ["reasoning.encrypted_content"], "prompt_cache_key": "k",
-    "max_output_tokens": 500, "text": {"verbosity": "low"},
+    "model": "gpt-x",
+    "stream": True,
+    "tool_choice": "auto",
+    "parallel_tool_calls": True,
+    "store": False,
+    "reasoning": {"effort": "high"},
+    "include": ["reasoning.encrypted_content"],
+    "prompt_cache_key": "k",
+    "max_output_tokens": 500,
+    "text": {"verbosity": "low"},
     "input": [
-        {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "rules"}]},
-        {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "more rules"}]},
+        {
+            "type": "message",
+            "role": "developer",
+            "content": [{"type": "input_text", "text": "rules"}],
+        },
+        {
+            "type": "message",
+            "role": "developer",
+            "content": [{"type": "input_text", "text": "more rules"}],
+        },
         {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "do it"}]},
         {"type": "reasoning", "id": "r", "summary": [], "encrypted_content": "zzzz"},
-        {"type": "function_call", "call_id": "c1", "name": "exec_command", "arguments": "{\"cmd\":\"ls\"}"},
+        {
+            "type": "function_call",
+            "call_id": "c1",
+            "name": "exec_command",
+            "arguments": '{"cmd":"ls"}',
+        },
         {"type": "function_call_output", "call_id": "c1", "output": "a.txt"},
         {"type": "custom_tool_call", "call_id": "c2", "name": "apply_patch", "input": "PATCH-TEXT"},
         {"type": "custom_tool_call_output", "call_id": "c2", "output": "Success"},
-        {"type": "function_call", "call_id": "c3", "name": "write_stdin", "arguments": "{}", "namespace": "ns"},
+        {
+            "type": "function_call",
+            "call_id": "c3",
+            "name": "write_stdin",
+            "arguments": "{}",
+            "namespace": "ns",
+        },
         {"type": "function_call_output", "call_id": "c3", "output": "ok"},
         {"type": "local_shell_call", "id": "x", "action": {}},
-        {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "late note"}]},
-        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "next"}, {"type": "input_image", "image_url": "x"}]},
+        {
+            "type": "message",
+            "role": "developer",
+            "content": [{"type": "input_text", "text": "late note"}],
+        },
+        {
+            "type": "message",
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "next"},
+                {"type": "input_image", "image_url": "x"},
+            ],
+        },
     ],
     "tools": [
-        {"type": "function", "name": "exec_command", "description": "Runs", "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}}},
-        {"type": "custom", "name": "apply_patch", "description": "Patch", "format": {"type": "grammar", "syntax": "lark", "definition": "start: x"}},
-        {"type": "namespace", "name": "ns", "description": "g", "tools": [
-            {"type": "function", "name": "write_stdin", "description": "w", "parameters": {"type": "object", "properties": {}}}]},
+        {
+            "type": "function",
+            "name": "exec_command",
+            "description": "Runs",
+            "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}},
+        },
+        {
+            "type": "custom",
+            "name": "apply_patch",
+            "description": "Patch",
+            "format": {"type": "grammar", "syntax": "lark", "definition": "start: x"},
+        },
+        {
+            "type": "namespace",
+            "name": "ns",
+            "description": "g",
+            "tools": [
+                {
+                    "type": "function",
+                    "name": "write_stdin",
+                    "description": "w",
+                    "parameters": {"type": "object", "properties": {}},
+                }
+            ],
+        },
         {"type": "web_search", "external_web_access": False},
     ],
 }
@@ -247,11 +358,29 @@ def r_request(body=None):
 
 def test_build_request_from_responses():
     body, notes, tmap = upstream.build_request(r_request(), "m")
-    assert body["model"] == "m" and body["stream"] is True and body["stream_options"] == {"include_usage": True}
+    assert (
+        body["model"] == "m"
+        and body["stream"] is True
+        and body["stream_options"] == {"include_usage": True}
+    )
     m = body["messages"]
     assert m[0] == {"role": "system", "content": "rules\n\nmore rules"}
-    assert [x["role"] for x in m] == ["system", "user", "assistant", "tool", "assistant", "tool", "assistant", "tool", "user", "user"]
-    assert m[2]["tool_calls"][0]["function"] == {"name": "exec_command", "arguments": "{\"cmd\":\"ls\"}"}
+    assert [x["role"] for x in m] == [
+        "system",
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+        "user",
+        "user",
+    ]
+    assert m[2]["tool_calls"][0]["function"] == {
+        "name": "exec_command",
+        "arguments": '{"cmd":"ls"}',
+    }
     assert m[3] == {"role": "tool", "tool_call_id": "c1", "content": "a.txt"}
     assert json.loads(m[4]["tool_calls"][0]["function"]["arguments"]) == {"input": "PATCH-TEXT"}
     assert m[6]["tool_calls"][0]["function"]["name"] == "ns__write_stdin"
@@ -260,9 +389,21 @@ def test_build_request_from_responses():
     assert names == ["exec_command", "apply_patch", "ns__write_stdin"]
     patch = body["tools"][1]["function"]
     assert patch["parameters"]["required"] == ["input"] and "start: x" in patch["description"]
-    assert body["max_tokens"] == 500 and body["reasoning_effort"] == "high" and body["tool_choice"] == "auto"
+    assert (
+        body["max_tokens"] == 500
+        and body["reasoning_effort"] == "high"
+        and body["tool_choice"] == "auto"
+    )
     assert body["parallel_tool_calls"] is True
-    for k in ("store", "include", "prompt_cache_key", "text", "input", "reasoning", "max_output_tokens"):
+    for k in (
+        "store",
+        "include",
+        "prompt_cache_key",
+        "text",
+        "input",
+        "reasoning",
+        "max_output_tokens",
+    ):
         assert k not in body
     joined = "\n".join(notes)
     assert "web_search" in joined and "1 reasoning item" in joined and "local_shell_call" in joined
@@ -274,14 +415,28 @@ def test_build_request_from_responses():
 
 def test_map_reply_back():
     _, _, tmap = upstream.build_request(r_request(), "m")
-    rep = {"text": "t", "reasoning": "r", "finish_reason": "tool_calls", "tool_calls": [
-        {"id": "u1", "name": "apply_patch", "arguments": "{\"input\": \"*** Begin Patch\\n*** End Patch\"}"},
-        {"id": "u2", "name": "ns__write_stdin", "arguments": "{}"},
-        {"id": "u3", "name": "mystery", "arguments": "{}"},
-        {"id": "u4", "name": "apply_patch", "arguments": "not json"}]}
+    rep = {
+        "text": "t",
+        "reasoning": "r",
+        "finish_reason": "tool_calls",
+        "tool_calls": [
+            {
+                "id": "u1",
+                "name": "apply_patch",
+                "arguments": '{"input": "*** Begin Patch\\n*** End Patch"}',
+            },
+            {"id": "u2", "name": "ns__write_stdin", "arguments": "{}"},
+            {"id": "u3", "name": "mystery", "arguments": "{}"},
+            {"id": "u4", "name": "apply_patch", "arguments": "not json"},
+        ],
+    }
     out, notes = upstream.map_reply(rep, tmap)
     c = out["tool_calls"]
-    assert (c[0]["name"], c[0]["kind"], c[0]["arguments"]) == ("apply_patch", "custom", "*** Begin Patch\n*** End Patch")
+    assert (c[0]["name"], c[0]["kind"], c[0]["arguments"]) == (
+        "apply_patch",
+        "custom",
+        "*** Begin Patch\n*** End Patch",
+    )
     assert (c[1]["name"], c[1]["namespace"], c[1]["kind"]) == ("write_stdin", "ns", "function")
     assert c[2]["name"] == "mystery" and "kind" not in c[2]
     assert c[3]["arguments"] == "not json" and len(notes) == 1
@@ -292,9 +447,14 @@ def test_map_reply_back():
 
 def test_tool_name_collisions_get_unique_names():
     b = json.loads(json.dumps(R_BODY))
-    b["tools"] = [{"type": "function", "name": "a.b", "parameters": {}}, {"type": "function", "name": "a b", "parameters": {}}]
+    b["tools"] = [
+        {"type": "function", "name": "a.b", "parameters": {}},
+        {"type": "function", "name": "a b", "parameters": {}},
+    ]
     body, _, tmap = upstream.build_request(r_request(b), "m")
-    assert [t["function"]["name"] for t in body["tools"]] == ["a_b", "a_b_2"] and tmap["a_b_2"]["name"] == "a b"
+    assert [t["function"]["name"] for t in body["tools"]] == ["a_b", "a_b_2"] and tmap["a_b_2"][
+        "name"
+    ] == "a b"
 
 
 def test_chat_harness_body_is_forwarded_verbatim():
@@ -302,26 +462,48 @@ def test_chat_harness_body_is_forwarded_verbatim():
     body, notes, tmap = upstream.build_request(req, "m")
     assert body["messages"] == chat_body()["messages"] and body["tools"] == chat_body()["tools"]
     assert body["extra_field"] == {"x": 1} and body["temperature"] == 0.5 and tmap == {}
-    assert body["model"] == "m" and body["stream_options"] == {"include_usage": True} and "model 'seat' replaced" in notes[0]
+    assert (
+        body["model"] == "m"
+        and body["stream_options"] == {"include_usage": True}
+        and "model 'seat' replaced" in notes[0]
+    )
 
 
 def test_acc_reasoning_and_tool_call_chunks():
     a = upstream.Acc()
-    for f in text_stream("abcdefgh", reasoning="thinking")["frames"] + tool_stream("read", '{"path":"zz"}')["frames"][1:]:
+    for f in (
+        text_stream("abcdefgh", reasoning="thinking")["frames"]
+        + tool_stream("read", '{"path":"zz"}')["frames"][1:]
+    ):
         a.feed(f)
     s = a.snapshot(done=True)
-    assert s["text"] == "abcdefgh" and s["reasoning"] == "thinking" and s["usage"]["total_tokens"] == 7
+    assert (
+        s["text"] == "abcdefgh" and s["reasoning"] == "thinking" and s["usage"]["total_tokens"] == 7
+    )
     assert s["tool_calls"][0]["arguments"] == '{"path":"zz"}'
 
 
 def test_break_mode_decisions():
-    text, call = {"tool_calls": []}, {"tool_calls": [{"name": "bash"}, {"name": "write_stdin", "namespace": "ns"}]}
+    text, call = (
+        {"tool_calls": []},
+        {"tool_calls": [{"name": "bash"}, {"name": "write_stdin", "namespace": "ns"}]},
+    )
     assert upstream.should_hold_request("all") and not upstream.should_hold_request("reply")
-    assert upstream.should_hold_reply("all", "", text) and upstream.should_hold_reply("reply", "", text)
-    assert not upstream.should_hold_reply("tool", "", text) and upstream.should_hold_reply("tool", "", call)
-    assert upstream.should_hold_reply("tool", "ba*", call) and upstream.should_hold_reply("tool", "stdin", call)
-    assert upstream.should_hold_reply("tool", "ns.write*", call) and upstream.should_hold_reply("tool", "nope, bash", call)
-    assert not upstream.should_hold_reply("tool", "edit", call) and not upstream.should_hold_reply("free", "", call)
+    assert upstream.should_hold_reply("all", "", text) and upstream.should_hold_reply(
+        "reply", "", text
+    )
+    assert not upstream.should_hold_reply("tool", "", text) and upstream.should_hold_reply(
+        "tool", "", call
+    )
+    assert upstream.should_hold_reply("tool", "ba*", call) and upstream.should_hold_reply(
+        "tool", "stdin", call
+    )
+    assert upstream.should_hold_reply("tool", "ns.write*", call) and upstream.should_hold_reply(
+        "tool", "nope, bash", call
+    )
+    assert not upstream.should_hold_reply("tool", "edit", call) and not upstream.should_hold_reply(
+        "free", "", call
+    )
 
 
 def test_config_validation_and_display(monkeypatch):
@@ -332,7 +514,9 @@ def test_config_validation_and_display(monkeypatch):
         upstream.Config("http://example.invalid/v1", key_env="SEAT_TEST_KEY")
     monkeypatch.setenv("SEAT_TEST_KEY", "sk-very-secret")
     c = upstream.Config("http://user:pw@example.invalid:8080/v1/", key_env="SEAT_TEST_KEY")
-    assert c.display() == "http://example.invalid:8080/v1" and "sk-very-secret" not in json.dumps(c.info())
+    assert c.display() == "http://example.invalid:8080/v1" and "sk-very-secret" not in json.dumps(
+        c.info()
+    )
     assert "pw" not in c.display()
 
 
@@ -343,21 +527,36 @@ def test_request_hold_send_reply_hold_release(stub, seat_all, monkeypatch):
     stub.scenarios = [text_stream("hello from the model", reasoning="pondering")]
     h = Harness(seat_all, "/v1/chat/completions", chat_body())
     t = phase(seat_all, 1, "request_hold")
-    assert stub.seen == []                                   # nothing leaves before the human says so
-    assert t["upstream"]["body"]["messages"][1]["content"] == "hi" and t["upstream"]["model"] == "stub-model"
+    assert stub.seen == []  # nothing leaves before the human says so
+    assert (
+        t["upstream"]["body"]["messages"][1]["content"] == "hi"
+        and t["upstream"]["model"] == "stub-model"
+    )
     assert api(seat_all, "/api/turn/1/release", {})[0] == 409  # wrong phase
     assert api(seat_all, "/api/turn/1/send", {})[0] == 200
     t = phase(seat_all, 1, "reply_hold")
-    assert stub.seen[0]["body"]["model"] == "stub-model" and stub.seen[0]["body"]["temperature"] == 0.5
-    assert t["model_reply"]["text"] == "hello from the model" and t["model_reply"]["reasoning"] == "pondering"
-    assert h.is_alive()                                      # the harness has seen nothing yet
+    assert (
+        stub.seen[0]["body"]["model"] == "stub-model" and stub.seen[0]["body"]["temperature"] == 0.5
+    )
+    assert (
+        t["model_reply"]["text"] == "hello from the model"
+        and t["model_reply"]["reasoning"] == "pondering"
+    )
+    assert h.is_alive()  # the harness has seen nothing yet
     assert chat_text(h.data) == ""
     assert api(seat_all, "/api/turn/1/release", {})[0] == 200
     h.result()
     assert chat_text(h.data) == "hello from the model"
     t = seat_all.store.get(1)
-    assert t["state"] == "answered" and t["source"] == "model" and t["model_reply"]["text"] == t["reply"]["text"]
-    assert t["upstream"]["sent"]["body"] == t["upstream"]["body"] and t["upstream"]["sent"]["edited"] is False
+    assert (
+        t["state"] == "answered"
+        and t["source"] == "model"
+        and t["model_reply"]["text"] == t["reply"]["text"]
+    )
+    assert (
+        t["upstream"]["sent"]["body"] == t["upstream"]["body"]
+        and t["upstream"]["sent"]["edited"] is False
+    )
 
 
 def test_edit_request_then_send(stub, seat_all):
@@ -372,9 +571,15 @@ def test_edit_request_then_send(stub, seat_all):
     assert api(seat_all, "/api/turn/1/send", {"body": edited})[0] == 200
     phase(seat_all, 1, "reply_hold")
     sent = stub.seen[0]["body"]
-    assert sent["messages"][0]["content"] == "edited system" and sent["temperature"] == 0.0 and sent["tools"] == []
+    assert (
+        sent["messages"][0]["content"] == "edited system"
+        and sent["temperature"] == 0.0
+        and sent["tools"] == []
+    )
     t = seat_all.store.get(1)
-    assert t["upstream"]["sent"]["edited"] is True and t["upstream"]["body"]["temperature"] == 0.5   # original kept
+    assert (
+        t["upstream"]["sent"]["edited"] is True and t["upstream"]["body"]["temperature"] == 0.5
+    )  # original kept
     api(seat_all, "/api/turn/1/release", {})
     h.result()
 
@@ -458,7 +663,11 @@ def test_mode_free_records_without_stopping(stub):
         h = Harness(seat, "/v1/chat/completions", chat_body())
         assert chat_text(h.result().data) == "through"
         t = seat.store.get(1)
-        assert t["state"] == "answered" and t["source"] == "model" and t["upstream"]["sent"] is not None
+        assert (
+            t["state"] == "answered"
+            and t["source"] == "model"
+            and t["upstream"]["sent"] is not None
+        )
     finally:
         seat.stop.set()
         srv.shutdown()
@@ -468,8 +677,13 @@ def test_mode_tool_holds_only_matching_tool_calls(stub):
     seat, srv = make_seat(stub, mode="tool", pattern="bash")
     try:
         stub.scenarios = [text_stream("plain"), tool_stream("read"), tool_stream("bash", "{}")]
-        assert chat_text(Harness(seat, "/v1/chat/completions", chat_body("one")).result().data) == "plain"
-        h = Harness(seat, "/v1/chat/completions", chat_body("two")).result()      # read does not match "bash"
+        assert (
+            chat_text(Harness(seat, "/v1/chat/completions", chat_body("one")).result().data)
+            == "plain"
+        )
+        h = Harness(
+            seat, "/v1/chat/completions", chat_body("two")
+        ).result()  # read does not match "bash"
         assert '"name":"read"' in h.data.decode()
         h = Harness(seat, "/v1/chat/completions", chat_body("three"))
         phase(seat, 3, "reply_hold")
@@ -490,13 +704,20 @@ def test_mode_can_change_from_the_page(stub, seat_all):
 
 
 def test_midstream_error_is_held_then_forwarded(stub, seat_all):
-    stub.scenarios = [{**text_stream("partial words"), "frames": text_stream("partial words")["frames"][:3],
-                       "error_after": 3}]
+    stub.scenarios = [
+        {
+            **text_stream("partial words"),
+            "frames": text_stream("partial words")["frames"][:3],
+            "error_after": 3,
+        }
+    ]
     h = Harness(seat_all, "/v1/chat/completions", chat_body())
     phase(seat_all, 1, "request_hold")
     api(seat_all, "/api/turn/1/send", {})
     t = phase(seat_all, 1, "upstream_error")
-    assert "mid-stream failure" in t["partial"]["error"] and t["partial"]["text"].startswith("partia")
+    assert "mid-stream failure" in t["partial"]["error"] and t["partial"]["text"].startswith(
+        "partia"
+    )
     assert api(seat_all, "/api/turn/1/release", {})[0] == 200
     h.result()
     assert "mid-stream failure" in h.data.decode() and chat_text(h.data) == ""
@@ -510,7 +731,7 @@ def test_upstream_http_error_then_retry(stub, seat_all):
     api(seat_all, "/api/turn/1/send", {})
     t = phase(seat_all, 1, "upstream_error")
     assert "503" in t["partial"]["error"] and "overloaded" in t["partial"]["error"]
-    api(seat_all, "/api/turn/1/send", {})                     # retry as is, no second request hold
+    api(seat_all, "/api/turn/1/send", {})  # retry as is, no second request hold
     phase(seat_all, 1, "reply_hold")
     api(seat_all, "/api/turn/1/release", {})
     assert chat_text(h.result().data) == "recovered" and len(stub.seen) == 2
@@ -536,7 +757,10 @@ def test_slow_stream_shows_partial_and_can_be_stopped(stub, seat_all):
     phase(seat_all, 1, "request_hold")
     api(seat_all, "/api/turn/1/send", {})
     t = phase(seat_all, 1, "streaming")
-    wait_for(lambda: (seat_all.store.get(1)["partial"] or {}).get("text") == "abcde", "first piece shown while stalled")
+    wait_for(
+        lambda: (seat_all.store.get(1)["partial"] or {}).get("text") == "abcde",
+        "first piece shown while stalled",
+    )
     assert api(seat_all, "/api/turn/1/release", {})[0] == 409
     api(seat_all, "/api/turn/1/stop", {})
     t = phase(seat_all, 1, "reply_hold")
@@ -561,8 +785,14 @@ def test_slow_stream_completes_when_unstopped(stub, seat_all):
 
 
 def test_responses_harness_freeform_tool_roundtrip(stub, seat_all):
-    stub.scenarios = [tool_stream("apply_patch", json.dumps({"input": "*** Begin Patch\n*** End Patch\n"}))]
-    hdr = {"x-codex-turn-metadata": json.dumps({"agent_name": "/root", "request_kind": "turn", "thread_source": "user"})}
+    stub.scenarios = [
+        tool_stream("apply_patch", json.dumps({"input": "*** Begin Patch\n*** End Patch\n"}))
+    ]
+    hdr = {
+        "x-codex-turn-metadata": json.dumps(
+            {"agent_name": "/root", "request_kind": "turn", "thread_source": "user"}
+        )
+    }
     h = Harness(seat_all, "/v1/responses", R_BODY, hdr)
     t = phase(seat_all, 1, "request_hold")
     assert any("web_search" in n for n in t["upstream"]["notes"])
@@ -572,20 +802,30 @@ def test_responses_harness_freeform_tool_roundtrip(stub, seat_all):
     api(seat_all, "/api/turn/1/release", {})
     h.result()
     sent = stub.seen[0]["body"]
-    assert [x["function"]["name"] for x in sent["tools"]] == ["exec_command", "apply_patch", "ns__write_stdin"]
+    assert [x["function"]["name"] for x in sent["tools"]] == [
+        "exec_command",
+        "apply_patch",
+        "ns__write_stdin",
+    ]
     items = [json.loads(ln[6:]) for ln in h.data.decode().splitlines() if ln.startswith("data: ")]
     done = [i["item"] for i in items if i["type"] == "response.output_item.done"]
-    assert done[0]["type"] == "custom_tool_call" and done[0]["input"] == "*** Begin Patch\n*** End Patch\n"
+    assert (
+        done[0]["type"] == "custom_tool_call"
+        and done[0]["input"] == "*** Begin Patch\n*** End Patch\n"
+    )
     assert done[0]["name"] == "apply_patch" and items[-1]["type"] == "response.completed"
 
 
 # ---------------------------------------------------------------- live: holds must not make the harness give up
 
 
-@pytest.mark.parametrize("path,body,marker", [
-    ("/v1/responses", R_BODY, b"event: response.in_progress"),
-    ("/v1/chat/completions", chat_body(), b": waiting for the model"),
-])
+@pytest.mark.parametrize(
+    "path,body,marker",
+    [
+        ("/v1/responses", R_BODY, b"event: response.in_progress"),
+        ("/v1/chat/completions", chat_body(), b": waiting for the model"),
+    ],
+)
 def test_keepalive_bytes_flow_during_a_hold(stub, seat_all, monkeypatch, path, body, marker):
     monkeypatch.setattr(server, "KEEPALIVE", 0.2)
     stub.scenarios = [text_stream("late")]
@@ -603,7 +843,12 @@ def test_keepalive_bytes_flow_during_a_hold(stub, seat_all, monkeypatch, path, b
 
 def test_harness_hanging_up_during_a_hold_abandons_the_turn(stub, seat_all):
     c = http.client.HTTPConnection("127.0.0.1", seat_all.port, timeout=5)
-    c.request("POST", "/v1/chat/completions", body=json.dumps(chat_body()), headers={"Content-Type": "application/json"})
+    c.request(
+        "POST",
+        "/v1/chat/completions",
+        body=json.dumps(chat_body()),
+        headers={"Content-Type": "application/json"},
+    )
     r = c.getresponse()
     assert r.status == 200
     phase(seat_all, 1, "request_hold")
@@ -621,12 +866,20 @@ def test_key_comes_from_env_and_never_reaches_the_page(stub, monkeypatch):
     seat, srv = make_seat(stub, mode="free", key_env="SEAT_TEST_KEY")
     try:
         stub.scenarios = [text_stream("x")]
-        Harness(seat, "/v1/chat/completions", chat_body(), {"Authorization": "Bearer harness-dummy"}).result()
+        Harness(
+            seat, "/v1/chat/completions", chat_body(), {"Authorization": "Bearer harness-dummy"}
+        ).result()
         assert stub.seen[0]["auth"] == "Bearer sk-very-secret-value"
-        everything = json.dumps([api(seat, "/api/info")[1], api(seat, "/api/turns")[1], api(seat, "/api/turn/1")[1]])
+        everything = json.dumps(
+            [api(seat, "/api/info")[1], api(seat, "/api/turns")[1], api(seat, "/api/turn/1")[1]]
+        )
         assert "sk-very-secret-value" not in everything and "harness-dummy" not in everything
         assert api(seat, "/api/info")[1]["upstream"] == {
-            "url": upstream.Config(stub.url).display(), "model": "", "key_env": "SEAT_TEST_KEY", "has_key": True}
+            "url": upstream.Config(stub.url).display(),
+            "model": "",
+            "key_env": "SEAT_TEST_KEY",
+            "has_key": True,
+        }
     finally:
         seat.stop.set()
         srv.shutdown()
@@ -636,8 +889,13 @@ def test_page_actions_check_host_and_origin(stub, seat_all):
     Harness(seat_all, "/v1/chat/completions", chat_body())
     phase(seat_all, 1, "request_hold")
     for path in ("/api/turn/1/send", "/api/mode", "/api/turn/1/reply"):
-        assert api(seat_all, path, {"mode": "free", "text": "x"}, {"Host": "evil.example"})[0] == 403
-        assert api(seat_all, path, {"mode": "free", "text": "x"}, {"Origin": "http://evil.example"})[0] == 403
+        assert (
+            api(seat_all, path, {"mode": "free", "text": "x"}, {"Host": "evil.example"})[0] == 403
+        )
+        assert (
+            api(seat_all, path, {"mode": "free", "text": "x"}, {"Origin": "http://evil.example"})[0]
+            == 403
+        )
     assert seat_all.mode()[0] == "all" and seat_all.store.get(1)["phase"] == "request_hold"
 
 
@@ -655,11 +913,14 @@ def test_upstream_actions_404_without_upstream():
 
 def test_script_and_upstream_are_exclusive(tmp_path):
     with pytest.raises(SystemExit):
-        server.main(script=str(tmp_path / "x.json"), upstream_cfg=upstream.Config("http://example.invalid/v1"))
+        server.main(
+            script=str(tmp_path / "x.json"),
+            upstream_cfg=upstream.Config("http://example.invalid/v1"),
+        )
 
 
 def test_codex_config_has_idle_backstop(tmp_path):
     from tix.seat import piconfig
+
     piconfig.write_codex(tmp_path / "c", 9999)
     assert "stream_idle_timeout_ms = 3600000" in (tmp_path / "c" / "config.toml").read_text()
-

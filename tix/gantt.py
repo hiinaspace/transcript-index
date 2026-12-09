@@ -16,10 +16,20 @@ from __future__ import annotations
 import json
 from collections import Counter, defaultdict
 from datetime import datetime, time, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 ACTIVE = frozenset({"inference", "tool", "wait_background"})
-STATES = ["inference", "tool", "subagent", "wait_background", "wait_s", "wait_other", "harness", "gap"]
+STATES = [
+    "inference",
+    "tool",
+    "subagent",
+    "wait_background",
+    "wait_s",
+    "wait_other",
+    "harness",
+    "gap",
+]
 STATE_INDEX = {s: i for i, s in enumerate(STATES)}
 NO_PROJECT = "(no project)"
 TZ = "America/Denver"  # the axis labels use the same zone
@@ -40,7 +50,7 @@ def active_intervals(t: dict) -> list[tuple[float, float]]:
 
 
 def union_seconds(ivs) -> float:
-    total, end = 0.0, None
+    total, end = 0.0, 0.0
     cur = None
     for a, b in sorted(ivs):
         if cur is None or a > end:
@@ -175,7 +185,7 @@ def stack_bins(threads: list[dict], lo: float, hi: float, long_wait: float, bin_
 def sub_strip(subs: list[dict], lo: float) -> list[list]:
     """Collapsed-row strip: per SUB_BIN_S bin, how many subagents are active and in which
     state most. Runs of equal bins merge. Times relative to lo."""
-    bins: dict[int, dict[str, Counter]] = {}
+    bins: dict[int, dict[str, Counter[Any]]] = {}
     for t in subs:
         for a, b, st, _n in t["intervals"]:
             if st not in ACTIVE:
@@ -183,7 +193,7 @@ def sub_strip(subs: list[dict], lo: float) -> list[list]:
             for k in range(int((a - lo) // SUB_BIN_S), int((b - lo) // SUB_BIN_S) + 1):
                 s0, s1 = max(a, lo + k * SUB_BIN_S), min(b, lo + (k + 1) * SUB_BIN_S)
                 if s1 > s0:
-                    bins.setdefault(k, {}).setdefault(t["sid"], Counter())[st] += s1 - s0
+                    bins.setdefault(k, {}).setdefault(t["sid"], Counter())[st] += s1 - s0  # ty: ignore[invalid-assignment]  # Counter of float seconds
     runs: list[list] = []
     for k in sorted(bins):
         dom: Counter = Counter()
@@ -234,7 +244,7 @@ def build(doc: dict) -> dict:
         pr["n_sub"] += len(subs)
         pr["roots"].append((main, subs, ths))
 
-    projects = []
+    projects: list[dict[str, Any]] = []
     for name, pr in per_project.items():
         wall, agent = hours(pr["threads"])
         by_state = Counter()
@@ -281,7 +291,11 @@ def build(doc: dict) -> dict:
                     "wall": round(bw),
                     "agent": round(ba),
                     "ths": [
-                        {"title": t["title"] or "(untitled)", "svc": t["service"], "kind": t["kind"]}
+                        {
+                            "title": t["title"] or "(untitled)",
+                            "svc": t["service"],
+                            "kind": t["kind"],
+                        }
                         for t in ths
                     ],
                     "iv": [[*iv, i] for i, t in enumerate(ths) for iv in _ivs(t, lo)],
@@ -330,7 +344,7 @@ def write(path: str, doc: dict) -> None:
         f.write(render(doc))
 
 
-TEMPLATE = r'''<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Agent activity by project</title>
+TEMPLATE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Agent activity by project</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 :root{--bg:#14161b;--ink:#e6e8ee;--ink2:#a4abb9;--mute:#6f7788;--grid:#2a2e38;
@@ -542,4 +556,4 @@ addEventListener('keydown',e=>{if(e.key==='Escape'&&sel>=0)setDay(-1)});
   if(H.get('expand')==='first'){for(const p of D.projects)p.rows.forEach(r=>{if(r.subs.length&&expanded.size===0){expanded.add(p.name+'|'+r.id)}});go=true}
   const di=D.days.findIndex(d=>d[0]===H.get('day'));if(di>=0){sel=di;applySort();go=true}
   if(go)draw()}
-</script></body></html>'''
+</script></body></html>"""

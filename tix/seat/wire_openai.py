@@ -26,8 +26,13 @@ def redact_headers(headers) -> dict:
     for k, v in headers.items():
         if k.lower() in REDACT:
             first = v.split(" ", 1)[0]
-            scheme = first if k.lower() in ("authorization", "proxy-authorization") and " " in v \
-                and first.lower() in AUTH_SCHEMES else ""
+            scheme = (
+                first
+                if k.lower() in ("authorization", "proxy-authorization")
+                and " " in v
+                and first.lower() in AUTH_SCHEMES
+                else ""
+            )
             out[k] = (scheme + " " if scheme else "") + f"[redacted, {len(v)} chars]"
         else:
             out[k] = v
@@ -72,8 +77,13 @@ def parse_request(body_text: str, headers) -> dict:
         calls = []
         for c in m.get("tool_calls") or []:
             fn = (c or {}).get("function") or {}
-            calls.append({"id": (c or {}).get("id", ""), "name": fn.get("name", ""),
-                          "arguments": fn.get("arguments", "")})
+            calls.append(
+                {
+                    "id": (c or {}).get("id", ""),
+                    "name": fn.get("name", ""),
+                    "arguments": fn.get("arguments", ""),
+                }
+            )
         if calls:
             msg["tool_calls"] = calls
         if m.get("tool_call_id"):
@@ -87,8 +97,15 @@ def parse_request(body_text: str, headers) -> dict:
     tools = []
     for t in body.get("tools") or []:
         fn = (t or {}).get("function") or {}
-        tools.append({"name": fn.get("name", ""), "label": fn.get("name", ""), "kind": "function",
-                      "description": fn.get("description", ""), "parameters": fn.get("parameters") or {}})
+        tools.append(
+            {
+                "name": fn.get("name", ""),
+                "label": fn.get("name", ""),
+                "kind": "function",
+                "description": fn.get("description", ""),
+                "parameters": fn.get("parameters") or {},
+            }
+        )
     params = {k: v for k, v in body.items() if k not in ("messages", "tools", "model")}
     return {
         "wire": "openai-chat",
@@ -123,9 +140,15 @@ def finish_reason(reply: dict) -> str:
 
 def _usage(request_tokens: int, reply: dict) -> dict:
     out = len(reply.get("text") or "") + sum(
-        len(c.get("name", "")) + len(_args_text(c.get("arguments", ""))) for c in reply.get("tool_calls", []))
+        len(c.get("name", "")) + len(_args_text(c.get("arguments", "")))
+        for c in reply.get("tool_calls", [])
+    )
     c = (out + 3) // 4
-    return {"prompt_tokens": request_tokens, "completion_tokens": c, "total_tokens": request_tokens + c}
+    return {
+        "prompt_tokens": request_tokens,
+        "completion_tokens": c,
+        "total_tokens": request_tokens + c,
+    }
 
 
 def keepalive(**_) -> bytes:
@@ -137,21 +160,46 @@ def _frame(obj) -> bytes:
     return b"data: " + json.dumps(obj, separators=(",", ":")).encode() + b"\n\n"
 
 
-def encode_reply(reply: dict, *, model: str, rid: str, created: int, request_tokens: int = 0,
-                 id_prefix: str = "call", seq_start: int = 0) -> Iterator[tuple[bytes, float]]:
+def encode_reply(
+    reply: dict,
+    *,
+    model: str,
+    rid: str,
+    created: int,
+    request_tokens: int = 0,
+    id_prefix: str = "call",
+    seq_start: int = 0,
+) -> Iterator[tuple[bytes, float]]:
     """SSE frames for a normalized reply. `delay_ms` 0 sends text and arguments in one chunk each;
     otherwise they are cut into small pieces with that pause between pieces."""
     delay = max(0, int(reply.get("delay_ms") or 0)) / 1000.0
     piece = 3 if delay else 10**9
 
     def chunk(delta, finish=None):
-        return _frame({"id": rid, "object": "chat.completion.chunk", "created": created,
-                       "model": model, "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+        return _frame(
+            {
+                "id": rid,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": model,
+                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+            }
+        )
 
     if reply.get("error"):
         e = reply["error"]
-        yield _frame({"error": {"message": str(e.get("message", "error")), "type": "seat_error",
-                                "code": e.get("status", 500)}}), 0.0
+        yield (
+            _frame(
+                {
+                    "error": {
+                        "message": str(e.get("message", "error")),
+                        "type": "seat_error",
+                        "code": e.get("status", 500),
+                    }
+                }
+            ),
+            0.0,
+        )
         return
     yield chunk({"role": "assistant", "content": ""}), 0.0
     if reply.get("reasoning"):
@@ -162,26 +210,70 @@ def encode_reply(reply: dict, *, model: str, rid: str, created: int, request_tok
             yield chunk({"content": p}), delay
     for i, c in enumerate(reply.get("tool_calls", [])):
         cid = c.get("id") or f"{id_prefix}_{i + 1}"
-        yield chunk({"tool_calls": [{"index": i, "id": cid, "type": "function",
-                                     "function": {"name": c.get("name", ""), "arguments": ""}}]}), delay
+        yield (
+            chunk(
+                {
+                    "tool_calls": [
+                        {
+                            "index": i,
+                            "id": cid,
+                            "type": "function",
+                            "function": {"name": c.get("name", ""), "arguments": ""},
+                        }
+                    ]
+                }
+            ),
+            delay,
+        )
         for p in _chunks(_args_text(c.get("arguments", "")), piece * 3 if delay else piece):
             yield chunk({"tool_calls": [{"index": i, "function": {"arguments": p}}]}), delay
     yield chunk({}, finish_reason(reply)), 0.0
-    yield _frame({"id": rid, "object": "chat.completion.chunk", "created": created, "model": model,
-                  "choices": [], "usage": _usage(request_tokens, reply)}), 0.0
+    yield (
+        _frame(
+            {
+                "id": rid,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": model,
+                "choices": [],
+                "usage": _usage(request_tokens, reply),
+            }
+        ),
+        0.0,
+    )
     yield b"data: [DONE]\n\n", 0.0
 
 
-def reply_json(reply: dict, *, model: str, rid: str, created: int, request_tokens: int = 0,
-               id_prefix: str = "call") -> dict:
+def reply_json(
+    reply: dict,
+    *,
+    model: str,
+    rid: str,
+    created: int,
+    request_tokens: int = 0,
+    id_prefix: str = "call",
+) -> dict:
     msg: dict = {"role": "assistant", "content": reply.get("text") or None}
-    calls = [{"id": c.get("id") or f"{id_prefix}_{i + 1}", "type": "function",
-              "function": {"name": c.get("name", ""), "arguments": _args_text(c.get("arguments", ""))}}
-             for i, c in enumerate(reply.get("tool_calls", []))]
+    calls = [
+        {
+            "id": c.get("id") or f"{id_prefix}_{i + 1}",
+            "type": "function",
+            "function": {
+                "name": c.get("name", ""),
+                "arguments": _args_text(c.get("arguments", "")),
+            },
+        }
+        for i, c in enumerate(reply.get("tool_calls", []))
+    ]
     if calls:
         msg["tool_calls"] = calls
     if reply.get("reasoning"):
         msg["reasoning_content"] = reply["reasoning"]
-    return {"id": rid, "object": "chat.completion", "created": created, "model": model,
-            "choices": [{"index": 0, "message": msg, "finish_reason": finish_reason(reply)}],
-            "usage": _usage(request_tokens, reply)}
+    return {
+        "id": rid,
+        "object": "chat.completion",
+        "created": created,
+        "model": model,
+        "choices": [{"index": 0, "message": msg, "finish_reason": finish_reason(reply)}],
+        "usage": _usage(request_tokens, reply),
+    }

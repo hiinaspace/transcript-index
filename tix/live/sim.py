@@ -25,20 +25,34 @@ import random
 import time
 import urllib.request
 from pathlib import Path
+from typing import Any
 
 from . import sitefile
 
-EXAMPLE = Path(__file__).resolve().parent / "site.example.json"  # packaged; examples/ symlinks to it
+EXAMPLE = (
+    Path(__file__).resolve().parent / "site.example.json"
+)  # packaged; examples/ symlinks to it
 MODEL = "example-model-a"
 LONG, VERY_LONG, IDLE = 15.0, 90.0, 40.0  # scenario-time thresholds
 END = 190.0
 SAMPLE = 2.0
 
 ROOMS = [
-    {"slug": "artificial-life", "title": "artificial life", "order": 1, "projects": ["alife-evolve", "swarm-sim"]},
+    {
+        "slug": "artificial-life",
+        "title": "artificial life",
+        "order": 1,
+        "projects": ["alife-evolve", "swarm-sim"],
+    },
     {"slug": "graphics", "title": "graphics", "order": 2, "projects": ["ray-march", "mesh-tools"]},
     {"slug": "homelab", "title": "homelab", "order": 3, "projects": ["cluster-ops", "backup-tool"]},
-    {"slug": "control", "title": "control room", "order": 99, "projects": ["ops-vault"], "control": True},
+    {
+        "slug": "control",
+        "title": "control room",
+        "order": 99,
+        "projects": ["ops-vault"],
+        "control": True,
+    },
 ]
 
 
@@ -73,9 +87,9 @@ class Timeline:
     def tool(self, t0, t1, a: dict, name="Bash", cmd="", box="", ctx=None, aid="") -> None:
         self.tu += 1
         tuid = f"tu-{self.tu:04d}{self.suffix}"
-        base = dict(sid=a["sid"], host=a["host"], cwd=a["cwd"], aid=aid)
+        base: dict[str, Any] = dict(sid=a["sid"], host=a["host"], cwd=a["cwd"], aid=aid)
         self.ev(t0, "PreToolUse", tool=name, tuid=tuid, cmd=cmd, box=box, **base)
-        k = {"ctx": ctx, "model": MODEL if ctx else ""}
+        k: dict[str, Any] = {"ctx": ctx, "model": MODEL if ctx else ""}
         self.ev(t1, "PostToolUse", tool=name, tuid=tuid, **k, **base)
 
     def chatter(self, a: dict, t0: float, t1: float, ctx0: int, ctx1: int, aid="") -> None:
@@ -116,7 +130,7 @@ def roles(site: sitefile.Site) -> dict:
 
 
 def _host(b) -> str:
-    return (b.hosts[0] if b and b.hosts else b.id if b else "unknown-host")
+    return b.hosts[0] if b and b.hosts else b.id if b else "unknown-host"
 
 
 def build(site: sitefile.Site, seed: int = 7, suffix: str = "", end_sessions: bool = False) -> dict:
@@ -141,10 +155,27 @@ def build(site: sitefile.Site, seed: int = 7, suffix: str = "", end_sessions: bo
     tl.chatter(evolve, 2, 17, 30_000, 60_000)
     tl.tool(18, 150, evolve, cmd="cc-job", box=cluster, ctx=70_000)
     xp = {"sid": evolve["sid"], "host": h2, "cwd": evolve["cwd"]}
-    tl.ev(30, "SubagentStart", evolve["sid"], h2, evolve["cwd"], aid="agent-explore-01", atype="explorer")
+    tl.ev(
+        30,
+        "SubagentStart",
+        evolve["sid"],
+        h2,
+        evolve["cwd"],
+        aid="agent-explore-01",
+        atype="explorer",
+    )
     tl.chatter(xp, 31, 37, 5_000, 20_000, aid="agent-explore-01")
     tl.tool(38, 80, xp, cmd="ssh", box=legacy, ctx=24_000, aid="agent-explore-01")
-    tl.ev(82, "SubagentStop", evolve["sid"], h2, evolve["cwd"], aid="agent-explore-01", ctx=26_000, model=MODEL)
+    tl.ev(
+        82,
+        "SubagentStop",
+        evolve["sid"],
+        h2,
+        evolve["cwd"],
+        aid="agent-explore-01",
+        ctx=26_000,
+        model=MODEL,
+    )
     tl.chatter(evolve, 151, 165, 70_000, 110_000)
     tl.stop(evolve, 168, 110_000)
 
@@ -171,7 +202,16 @@ def build(site: sitefile.Site, seed: int = 7, suffix: str = "", end_sessions: bo
     # cops: waiting on S for most of the run
     tl.start(cops, 10)
     tl.chatter(cops, 11, 48, 30_000, 55_000)
-    tl.ev(49, "PreToolUse", cops["sid"], h2, cops["cwd"], tool="Bash", tuid="tu-cops" + suffix, cmd="rm")
+    tl.ev(
+        49,
+        "PreToolUse",
+        cops["sid"],
+        h2,
+        cops["cwd"],
+        tool="Bash",
+        tuid="tu-cops" + suffix,
+        cmd="rm",
+    )
     tl.ev(50, "Notification", cops["sid"], h2, cops["cwd"], ntype="permission_prompt")
     tl.ev(157, "PostToolUse", cops["sid"], h2, cops["cwd"], tool="Bash", tuid="tu-cops" + suffix)
     tl.chatter(cops, 159, 182, 55_000, 60_000)
@@ -189,8 +229,17 @@ def build(site: sitefile.Site, seed: int = 7, suffix: str = "", end_sessions: bo
     tl.chatter(scratch, 16, 38, 10_000, 18_000)
     tl.stop(scratch, 40, 18_000)
     tl.prompt(scratch, 117)
-    tl.ev(117.5, "PreToolUse", scratch["sid"], h2, scratch["cwd"], tool="Bash", tuid="tu-dead" + suffix,
-          cmd="ssh", box=legacy)
+    tl.ev(
+        117.5,
+        "PreToolUse",
+        scratch["sid"],
+        h2,
+        scratch["cwd"],
+        tool="Bash",
+        tuid="tu-dead" + suffix,
+        cmd="ssh",
+        box=legacy,
+    )
 
     # ops: the control room's agent hands work to two subagents, one of which sends a job to the cluster
     tl.start(ops, 4)
@@ -199,11 +248,15 @@ def build(site: sitefile.Site, seed: int = 7, suffix: str = "", end_sessions: bo
     ox = {"sid": ops["sid"], "host": h1, "cwd": ops["cwd"]}
     tl.ev(26, "SubagentStart", ops["sid"], h1, ops["cwd"], aid="agent-plan-01", atype="planner")
     tl.chatter(ox, 27, 70, 4_000, 20_000, aid="agent-plan-01")
-    tl.ev(72, "SubagentStop", ops["sid"], h1, ops["cwd"], aid="agent-plan-01", ctx=22_000, model=MODEL)
+    tl.ev(
+        72, "SubagentStop", ops["sid"], h1, ops["cwd"], aid="agent-plan-01", ctx=22_000, model=MODEL
+    )
     tl.ev(60, "SubagentStart", ops["sid"], h1, ops["cwd"], aid="agent-run-01", atype="runner")
     tl.chatter(ox, 61, 80, 4_000, 16_000, aid="agent-run-01")
     tl.tool(82, 128, ox, cmd="cc-job", box=cluster, ctx=18_000, aid="agent-run-01")
-    tl.ev(131, "SubagentStop", ops["sid"], h1, ops["cwd"], aid="agent-run-01", ctx=20_000, model=MODEL)
+    tl.ev(
+        131, "SubagentStop", ops["sid"], h1, ops["cwd"], aid="agent-run-01", ctx=20_000, model=MODEL
+    )
     tl.chatter(ops, 137, 170, 34_000, 52_000)
     tl.stop(ops, 172, 52_000)
 
@@ -224,16 +277,29 @@ def build(site: sitefile.Site, seed: int = 7, suffix: str = "", end_sessions: bo
         boxes: dict = {}
         if r["home1"]:
             dl = ramp(t, 76, 124, 6, 4)
-            boxes[r["home1"].id] = {"up": True, "cpu": 0.14 + 0.05 * dl + g(), "mem": 0.46 + g(0.01),
-                                    "rx": 2e5 * (1 + g(1)) ** 2 + dl * 78e6 * (1 + g(0.08))}
+            boxes[r["home1"].id] = {
+                "up": True,
+                "cpu": 0.14 + 0.05 * dl + g(),
+                "mem": 0.46 + g(0.01),
+                "rx": 2e5 * (1 + g(1)) ** 2 + dl * 78e6 * (1 + g(0.08)),
+            }
         if r["home2"]:
-            boxes[r["home2"].id] = {"up": True, "cpu": 0.22 + 0.1 * ramp(t, 20, 150) + g(), "mem": 0.52 + g(0.01),
-                                    "rx": 3e5 * (1 + g(1)) ** 2}
+            boxes[r["home2"].id] = {
+                "up": True,
+                "cpu": 0.22 + 0.1 * ramp(t, 20, 150) + g(),
+                "mem": 0.52 + g(0.01),
+                "rx": 3e5 * (1 + g(1)) ** 2,
+            }
         if r["gpu"]:
             busy = max(ramp(t, 38, 128, 10, 3), ramp(t, 130, 172, 8, 8))
-            boxes[gpu] = {"up": True, "cpu": 0.05 + 0.2 * busy + g(), "mem": 0.3 + 0.2 * busy + g(0.01),
-                          "gpu": 0.03 + 0.9 * busy + g(0.03), "vram": 0.08 + 0.66 * busy + g(0.01),
-                          "rx": 1e5 * (1 + g(1)) ** 2}
+            boxes[gpu] = {
+                "up": True,
+                "cpu": 0.05 + 0.2 * busy + g(),
+                "mem": 0.3 + 0.2 * busy + g(0.01),
+                "gpu": 0.03 + 0.9 * busy + g(0.03),
+                "vram": 0.08 + 0.66 * busy + g(0.01),
+                "rx": 1e5 * (1 + g(1)) ** 2,
+            }
         if r["cluster"]:
             sweep = ramp(t, 20, 150, 14, 10)
             tot = 0
@@ -241,13 +307,25 @@ def build(site: sitefile.Site, seed: int = 7, suffix: str = "", end_sessions: bo
                 pk = node_peak[k % 4]
                 pods = round(node_pods[k % 4] * ramp(t, 22 + 4 * k, 150, 18, 4))
                 tot += pods
-                boxes[nd.id] = {"up": True, "cpu": 0.07 + pk * sweep * (1 + g(0.05)) + g(0.015),
-                                "mem": 0.3 + 0.3 * sweep + g(0.01), "rx": 2e5 * (1 + g(1)) ** 2, "pods": pods}
-            boxes[cluster] = {"up": True, "pods": tot, "cpu": sum(boxes[nd.id]["cpu"] for nd in nodes) / max(1, len(nodes))}
+                boxes[nd.id] = {
+                    "up": True,
+                    "cpu": 0.07 + pk * sweep * (1 + g(0.05)) + g(0.015),
+                    "mem": 0.3 + 0.3 * sweep + g(0.01),
+                    "rx": 2e5 * (1 + g(1)) ** 2,
+                    "pods": pods,
+                }
+            boxes[cluster] = {
+                "up": True,
+                "pods": tot,
+                "cpu": sum(boxes[nd.id]["cpu"] for nd in nodes) / max(1, len(nodes)),
+            }
         if r["legacy"]:
             down = 115 <= t < 178
-            boxes[legacy] = ({"up": False} if down else
-                             {"up": True, "cpu": 0.03 + abs(g(0.01)), "mem": 0.2 + g(0.005), "rx": 4e4})
+            boxes[legacy] = (
+                {"up": False}
+                if down
+                else {"up": True, "cpu": 0.03 + abs(g(0.01)), "mem": 0.2 + g(0.005), "rx": 4e4}
+            )
         for m in boxes.values():
             for k in ("cpu", "mem", "gpu", "vram"):
                 if m.get(k) is not None:
@@ -262,12 +340,20 @@ def build(site: sitefile.Site, seed: int = 7, suffix: str = "", end_sessions: bo
 
 
 def _post(url: str, body) -> None:
-    req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
+    req = urllib.request.Request(
+        url, json.dumps(body).encode(), {"Content-Type": "application/json"}
+    )
     urllib.request.urlopen(req, timeout=3).read()
 
 
-def run(base: str, site_path: str | None, scenario: str = "default", speed: float = 1.0,
-        loop: bool = False, seed: int = 7) -> int:
+def run(
+    base: str,
+    site_path: str | None,
+    scenario: str = "default",
+    speed: float = 1.0,
+    loop: bool = False,
+    seed: int = 7,
+) -> int:
     if scenario != "default":
         print(f"unknown scenario {scenario!r} (known: default)")
         return 2
@@ -278,7 +364,11 @@ def run(base: str, site_path: str | None, scenario: str = "default", speed: floa
     except (OSError, ValueError) as e:
         print(f"tix live sim: cannot use site file: {e}")
         return 2
-    cfg = {"long_tool": LONG / speed, "very_long_tool": VERY_LONG / speed, "idle_after": IDLE / speed}
+    cfg = {
+        "long_tool": LONG / speed,
+        "very_long_tool": VERY_LONG / speed,
+        "idle_after": IDLE / speed,
+    }
     n = 0
     while True:
         tl = build(site, seed, suffix=f"~{n}" if n else "", end_sessions=loop)

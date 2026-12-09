@@ -32,11 +32,13 @@ TIMEOUT = 0.3
 MAX_STDIN = 8 * 1024 * 1024
 URL = os.environ.get("TIX_LIVE_URL", "http://127.0.0.1:8766/hook")
 LABEL_CHARS = 24
-SUBCMD_TOOLS = frozenset("git uv cargo npm pnpm kubectl docker nix systemctl gh tix".split())
+SUBCMD_TOOLS = frozenset(
+    ["git", "uv", "cargo", "npm", "pnpm", "kubectl", "docker", "nix", "systemctl", "gh", "tix"]
+)
 _ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _WORD = re.compile(r"[A-Za-z0-9._+/-]+")
-_PROG = re.compile(r"[A-Za-z0-9._+-]{1,%d}" % LABEL_CHARS)
-_SUB = re.compile(r"[a-z][a-z0-9-]{0,%d}" % (LABEL_CHARS - 1))
+_PROG = re.compile(r"[A-Za-z0-9._+-]{1,%d}" % LABEL_CHARS)  # noqa: UP031
+_SUB = re.compile(r"[a-z][a-z0-9-]{0,%d}" % (LABEL_CHARS - 1))  # noqa: UP031
 TAIL_BYTES = 256 * 1024
 CTX_EVENTS = frozenset(("Stop", "SubagentStop", "PostToolUse"))
 CTX_MAX = 10**9
@@ -62,7 +64,7 @@ def box_for(p):
         return None
     try:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-        import sitefile
+        import sitefile  # ty: ignore[unresolved-import]  # sibling module found via sys.path insert above
 
         return sitefile.load(path).match_command(cmd)
     except BaseException:  # noqa: BLE001
@@ -109,7 +111,12 @@ def target(url):
         u = urlsplit(url)
         if u.scheme not in ("http", "https") or not u.hostname:
             return None
-        return (u.scheme, u.hostname, u.port or (443 if u.scheme == "https" else 80), u.path or "/hook")
+        return (
+            u.scheme,
+            u.hostname,
+            u.port or (443 if u.scheme == "https" else 80),
+            u.path or "/hook",
+        )
     except ValueError:
         return None
 
@@ -163,8 +170,10 @@ def usage_tail(path, main_only=False, tail=TAIL_BYTES):
             use = msg.get("usage") if isinstance(msg, dict) else None
             if not isinstance(use, dict):
                 continue
-            parts = [_count(use.get(k)) for k in
-                     ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")]
+            parts = [
+                _count(use.get(k))
+                for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+            ]
             parts = [x or 0 for x in parts if x is not None]
             total = sum(parts)
             if total <= 0 or total > CTX_MAX:

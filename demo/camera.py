@@ -7,6 +7,7 @@
 --speed A:B:X play the span between marks A and B at X times speed (for waits on a slow model).
 Output is 1920x1080 H.264 without audio; ffmpeg must be on PATH.
 """
+
 import argparse
 import bisect
 import json
@@ -70,7 +71,7 @@ def timeline(marks, t_first, t_last, cuts, speeds):
     out = []
     for s0, s1 in spans:
         pts = sorted({s0, s1, *[p for a, b, _ in fast for p in (a, b) if s0 < p < s1]})
-        for a, b in zip(pts, pts[1:]):
+        for a, b in zip(pts, pts[1:]):  # noqa: B905
             rate = next((x for f0, f1, x in fast if f0 <= a and b <= f1), 1.0)
             out.append((a, b, rate, a == s0 and (s0, s1) != spans[0]))
     return out
@@ -90,8 +91,8 @@ def main():
     if a.fps < 1:
         raise SystemExit("--fps must be a positive integer")
     speeds = [parse_speed(x) for x in a.speed]
-    meta = json.load(open(os.path.join(a.rec, "events.json")))
-    W, H, S, ft = meta["w"], meta["h"], meta["scale"], meta["frames"]
+    meta = json.load(open(os.path.join(a.rec, "events.json")))  # noqa: SIM115
+    W, H, S, ft = meta["w"], meta["h"], meta["scale"], meta["frames"]  # noqa: F841
     ev = meta["events"]
     cursor = [(e["t"], e["x"], e["y"]) for e in ev if e["kind"] == "cursor"]
     clicks = [(e["t"], e["x"], e["y"]) for e in ev if e["kind"] == "click"]
@@ -100,10 +101,36 @@ def main():
     t_first, t_last = rec_span(meta)
     segs = timeline(marks, t_first, t_last, [c.split(":") for c in a.cut], speeds)
 
-    ff = subprocess.Popen(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
-                           "-s", f"{OUT_W}x{OUT_H}", "-r", str(a.fps), "-i", "-", "-an", "-c:v", "libx264",
-                           "-crf", str(a.crf), "-preset", "medium", "-pix_fmt", "yuv420p", a.out],
-                          stdin=subprocess.PIPE)
+    ff = subprocess.Popen(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-s",
+            f"{OUT_W}x{OUT_H}",
+            "-r",
+            str(a.fps),
+            "-i",
+            "-",
+            "-an",
+            "-c:v",
+            "libx264",
+            "-crf",
+            str(a.crf),
+            "-preset",
+            "medium",
+            "-pix_fmt",
+            "yuv420p",
+            a.out,
+        ],
+        stdin=subprocess.PIPE,
+    )
     cx, cy, z = W / 2, H / 2, 1.0
     dt = 1 / a.fps
     cache = (None, None)
@@ -129,11 +156,14 @@ def main():
             y0 = min(max(cy - vh / 2, 0), H - vh)
             i = max(0, bisect.bisect_right(ft, t) - 1)
             if cache[0] != i:
-                cache = (i, Image.open(os.path.join(a.rec, "f%06d.jpg" % i)).convert("RGB"))
+                cache = (i, Image.open(os.path.join(a.rec, "f%06d.jpg" % i)).convert("RGB"))  # noqa: UP031
             src = cache[1]
             sx, sy = src.width / W, src.height / H
-            img = src.resize((OUT_W, OUT_H), Image.LANCZOS,
-                             box=(x0 * sx, y0 * sy, (x0 + vw) * sx, (y0 + vh) * sy))
+            img = src.resize(
+                (OUT_W, OUT_H),
+                Image.LANCZOS,
+                box=(x0 * sx, y0 * sy, (x0 + vw) * sx, (y0 + vh) * sy),
+            )
             d = ImageDraw.Draw(img, "RGBA")
             k_px = OUT_W / vw  # output px per CSS px
             for ct, qx, qy in clicks:
@@ -142,7 +172,9 @@ def main():
                     r = (8 + 26 * age / 0.45) * max(1.0, k_px * 0.8)
                     al = int(200 * (1 - age / 0.45))
                     px, py = to_out(qx, qy, x0, y0, vw, vh)
-                    d.ellipse((px - r, py - r, px + r, py + r), outline=(255, 214, 102, al), width=4)
+                    d.ellipse(
+                        (px - r, py - r, px + r, py + r), outline=(255, 214, 102, al), width=4
+                    )
             cs = 1.5 * max(1.0, min(k_px, 1.6))
             px, py = to_out(mx, my, x0, y0, vw, vh)
             pts = [(px + ax * cs, py + ay * cs) for ax, ay in ARROW]
@@ -154,12 +186,14 @@ def main():
             try:
                 ff.stdin.write(img.tobytes())
             except BrokenPipeError:
-                raise SystemExit(f"ffmpeg stopped reading frames (exit {ff.wait()}); see its message above") from None
+                raise SystemExit(
+                    f"ffmpeg stopped reading frames (exit {ff.wait()}); see its message above"
+                ) from None
             prev_out = img
             n_out += 1
             k += 1
             t += step
-    try:
+    try:  # noqa: SIM105
         ff.stdin.close()
     except BrokenPipeError:
         pass

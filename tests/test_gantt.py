@@ -155,7 +155,9 @@ def test_local_days_dst_day_is_23_hours():
 
 def test_day_latest_per_day_and_ties_and_none():
     days = gantt.local_days(D0, D0 + 3 * DAY)
-    a = thr("a", [(D0 + 1 * H, D0 + 2 * H, "inference"), (D0 + DAY + 5 * H, D0 + DAY + 6 * H, "tool")])
+    a = thr(
+        "a", [(D0 + 1 * H, D0 + 2 * H, "inference"), (D0 + DAY + 5 * H, D0 + DAY + 6 * H, "tool")]
+    )
     b = thr("b", [(D0 + 3 * H, D0 + 4 * H, "wait_background")])
     c = thr("c", [(D0 + 9 * H, D0 + 10 * H, "wait_s"), (D0 + 10 * H, D0 + 11 * H, "subagent")])
     assert gantt.day_latest([a], days) == {0: D0 + 2 * H, 1: D0 + DAY + 6 * H}
@@ -176,7 +178,14 @@ def test_build_emits_day_keys_for_projects_rows_and_subs():
     threads = [
         thr("old", [(D0 + H, D0 + 2 * H, "inference")], project="early"),
         thr("new", [(d1 + H, d1 + 3 * H, "inference")], project="late"),
-        thr("s", [(d1 + 4 * H, d1 + 5 * H, "tool")], root="new", parent="new", kind="subagent", project=None),
+        thr(
+            "s",
+            [(d1 + 4 * H, d1 + 5 * H, "tool")],
+            root="new",
+            parent="new",
+            kind="subagent",
+            project=None,
+        ),
         thr("blip", [(D0 + 8 * H, D0 + 8 * H + 30, "inference")], project="early"),
     ]
     dc = {

@@ -18,6 +18,7 @@ import sqlite3
 import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
+from typing import Any
 
 AGENT_TOOLS = {"Agent", "Task", "wait_agent"}
 NOTIFY_WAITS = {"task notification", "agent/subagent message"}
@@ -212,7 +213,7 @@ def load_threads(
         "SELECT sid, parent_sid, kind, project, title, started, ended FROM sessions"
     ):
         meta[r["sid"]] = r
-    threads = []
+    threads: list[dict[str, Any]] = []
     for sid, sps in by.items():
         m = meta.get(sid)
         if m is None or not m["started"] or not m["ended"]:
@@ -321,9 +322,9 @@ def add_into(dst: dict[str, float], src: dict[str, float]) -> None:
 def aggregate(threads: list[dict], by: str) -> list[dict]:
     """Rows for the report. by: thread | session | project."""
     if by == "thread":
-        rows = [dict(t, depth=0, tree_inf=None, n=1) for t in threads]
+        rows: list[dict[str, Any]] = [dict(t, depth=0, tree_inf=None, n=1) for t in threads]
         tmap = {t["sid"]: t for t in rows}
-        kids: dict[str, list] = defaultdict(list)
+        kids: dict[str, list] = defaultdict(list)  # keyed by parent sid
         roots = []
         for t in rows:
             if t["parent"] in tmap:

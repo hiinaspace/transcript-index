@@ -11,6 +11,19 @@ from pathlib import Path
 from tix.live import hook, replay
 from tix.live.state import Config, Machine, reduce
 
+
+def red(payload, ts=None) -> dict:
+    """reduce() for payloads that must reduce to an event (never None)."""
+    out = reduce(payload, ts)
+    assert out is not None
+    return out
+
+
+def need(out: dict | None) -> dict:
+    assert out is not None
+    return out
+
+
 ROOT = Path(__file__).resolve().parent
 HOOK = ROOT.parent / "tix" / "live" / "hook.py"
 SID = "sess-test-0001"
@@ -260,7 +273,9 @@ def test_intervals_open_interval_grows_to_now():
 def test_out_of_order_timestamp_never_makes_negative_intervals():
     m = mk()
     ev(m, 10, "UserPromptSubmit")
-    m.apply({"ev": "PreToolUse", "sid": SID, "tuid": "x", "tool": "Read", "ts": T0 + 5}, now=T0 + 11)
+    m.apply(
+        {"ev": "PreToolUse", "sid": SID, "tuid": "x", "tool": "Read", "ts": T0 + 5}, now=T0 + 11
+    )
     for h in ag(m).hist:
         assert h[2] >= h[1]
 
@@ -268,8 +283,16 @@ def test_out_of_order_timestamp_never_makes_negative_intervals():
 # ---------------------------------------------------------------- reducer / privacy
 
 FORBIDDEN = (
-    "prompt", "tool_input", "tool_response", "tool_calls", "last_assistant_message", "message",
-    "transcript_path", "error", "SECRET", "scratchpad",
+    "prompt",
+    "tool_input",
+    "tool_response",
+    "tool_calls",
+    "last_assistant_message",
+    "message",
+    "transcript_path",
+    "error",
+    "SECRET",
+    "scratchpad",
 )
 
 
@@ -284,7 +307,10 @@ def fat_payload():
         "message": "SECRET message",
         "tool_name": "Bash",
         "tool_use_id": "t1",
-        "tool_input": {"command": "TOKEN=SECRET curl --header SECRET https://example.invalid", "description": "SECRET"},
+        "tool_input": {
+            "command": "TOKEN=SECRET curl --header SECRET https://example.invalid",
+            "description": "SECRET",
+        },
         "tool_response": "SECRET output",
         "tool_calls": [{"tool_response": "SECRET"}],
         "last_assistant_message": "SECRET",
@@ -296,27 +322,47 @@ def fat_payload():
 
 
 def test_reduced_event_has_no_prompt_or_output_fields():
-    for fn in (lambda p: reduce(p, 5.0), lambda p: hook.reduce(p, 5.0)):
+    for fn in (lambda p: red(p, 5.0), lambda p: need(hook.reduce(p, 5.0))):
         out = fn(fat_payload())
         blob = json.dumps(out)
         for bad in FORBIDDEN:
             assert bad not in blob, bad
-        assert set(out) <= {"ev", "sid", "aid", "atype", "tool", "tuid", "cwd", "ts", "ntype",
-                            "cmd", "dur", "intr", "bg"}
+        assert set(out) <= {
+            "ev",
+            "sid",
+            "aid",
+            "atype",
+            "tool",
+            "tuid",
+            "cwd",
+            "ts",
+            "ntype",
+            "cmd",
+            "dur",
+            "intr",
+            "bg",
+        }
         assert out["cmd"] == "curl"  # label only: program word, no arguments
         assert out["bg"] == 1 and out["dur"] == 12
 
 
 def test_forwarder_and_daemon_reducers_agree():
-    for p in (fat_payload(), {"hook_event_name": "Stop", "session_id": "s", "background_tasks": []},
-              {"hook_event_name": "Notification", "session_id": "s", "notification_type": "idle_prompt"},
-              {"hook_event_name": "PostToolUseFailure", "session_id": "s", "is_interrupt": True,
-               "duration_ms": 3.0}):
+    for p in (
+        fat_payload(),
+        {"hook_event_name": "Stop", "session_id": "s", "background_tasks": []},
+        {"hook_event_name": "Notification", "session_id": "s", "notification_type": "idle_prompt"},
+        {
+            "hook_event_name": "PostToolUseFailure",
+            "session_id": "s",
+            "is_interrupt": True,
+            "duration_ms": 3.0,
+        },
+    ):
         assert hook.reduce(p, 1.0) == reduce(p, 1.0)
 
 
 def test_reduce_rejects_junk():
-    assert reduce("x") is None and reduce({}) is None
+    assert reduce("x") is None and reduce({}) is None  # ty: ignore[invalid-argument-type]  # junk input
     assert reduce({"hook_event_name": "Stop"}) is None
     assert hook.reduce([1], 0) is None
 
@@ -327,8 +373,11 @@ def test_reduce_rejects_junk():
 def run_hook(stdin: bytes, url: str):
     t = time.monotonic()
     p = subprocess.run(
-        [sys.executable, str(HOOK)], input=stdin, capture_output=True,
-        env={"TIX_LIVE_URL": url, "PATH": "/usr/bin:/bin"}, timeout=10,
+        [sys.executable, str(HOOK)],
+        input=stdin,
+        capture_output=True,
+        env={"TIX_LIVE_URL": url, "PATH": "/usr/bin:/bin"},
+        timeout=10,
     )
     return p, time.monotonic() - t
 
@@ -372,7 +421,7 @@ def test_forwarder_sends_only_reduced_fields():
             self.send_response(204)
             self.end_headers()
 
-        def log_message(self, *a):
+        def log_message(self, format, *args):
             pass
 
     srv = HTTPServer(("127.0.0.1", 0), H)
@@ -391,6 +440,7 @@ def test_forwarder_sends_only_reduced_fields():
 
 
 def test_daemon_end_to_end_with_sample_replay(tmp_path):
+    import urllib.error
     import urllib.request
 
     from tix.live import daemon
@@ -424,21 +474,44 @@ def test_daemon_end_to_end_with_sample_replay(tmp_path):
             got += r.fp.readline()
         assert b"event: session" in got
         # form guard: a text/plain POST (browser simple request) is refused
-        req = urllib.request.Request(f"http://127.0.0.1:{port}/hook", b"{}", {"Content-Type": "text/plain"})
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/hook", b"{}", {"Content-Type": "text/plain"}
+        )
         try:
             urllib.request.urlopen(req)
-            assert False
+            assert False  # noqa: B011
         except urllib.error.HTTPError as ex:
             assert ex.code == 415
         snap = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/state").read())
         assert snap["sessions"] and snap["sessions"][0]["agents"]
         assert "cwd" not in json.dumps(snap)
-        assert "<title>tix live</title>" in urllib.request.urlopen(f"http://127.0.0.1:{port}/").read().decode()
+        assert (
+            "<title>tix live</title>"
+            in urllib.request.urlopen(f"http://127.0.0.1:{port}/").read().decode()
+        )
     finally:
         hub.stop.set()
         srv.shutdown()
     lines = [json.loads(x) for x in rec.read_text().splitlines()]
-    assert lines and all(set(x) <= {"ev", "sid", "aid", "atype", "tool", "tuid", "cwd", "ts", "ntype", "cmd", "dur", "intr", "bg"} for x in lines)
+    assert lines and all(
+        set(x)
+        <= {
+            "ev",
+            "sid",
+            "aid",
+            "atype",
+            "tool",
+            "tuid",
+            "cwd",
+            "ts",
+            "ntype",
+            "cmd",
+            "dur",
+            "intr",
+            "bg",
+        }
+        for x in lines
+    )
 
 
 def test_sample_walks_every_state():
@@ -458,19 +531,27 @@ def test_sample_walks_every_state():
                     if a.aid != "main":
                         subs.add(a.aid)
                     parallel |= len(a.tools) > 1
-    assert {"inference", "tool", "long_tool", "very_long_tool", "waiting_on_s", "idle", "ended"} <= seen
+    assert {
+        "inference",
+        "tool",
+        "long_tool",
+        "very_long_tool",
+        "waiting_on_s",
+        "idle",
+        "ended",
+    } <= seen
     assert len(subs) == 2 and parallel
 
 
 # ================================================================ review round 2
 
-import math
-import shlex
-import socket
-from http.server import ThreadingHTTPServer
+import math  # noqa: E402
+import shlex  # noqa: E402
+import socket  # noqa: E402
+from http.server import ThreadingHTTPServer  # noqa: E402
 
-from tix.live import cli as live_cli
-from tix.live import daemon, state
+from tix.live import cli as live_cli  # noqa: E402
+from tix.live import daemon, state  # noqa: E402
 
 
 def start_daemon(cfg=None, record=None, bind="127.0.0.1", allow_hosts=()):
@@ -546,12 +627,23 @@ def test_label_is_idempotent_for_replayed_labels():
 def test_assignment_secrets_never_reach_event_or_record_file(tmp_path):
     rec = tmp_path / "rec.jsonl"
     hub = daemon.Hub(Config(), str(rec))
-    for command in ('API_KEY="sk SECRETVAL" make', "env TOKEN=SECRETVAL tool", "S=SECRETVAL git push"):
-        p = {"hook_event_name": "PreToolUse", "session_id": SID, "tool_name": "Bash",
-             "tool_use_id": "t" + command[:3], "tool_input": {"command": command}, "cmd": command}
+    for command in (
+        'API_KEY="sk SECRETVAL" make',
+        "env TOKEN=SECRETVAL tool",
+        "S=SECRETVAL git push",
+    ):
+        p = {
+            "hook_event_name": "PreToolUse",
+            "session_id": SID,
+            "tool_name": "Bash",
+            "tool_use_id": "t" + command[:3],
+            "tool_input": {"command": command},
+            "cmd": command,
+        }
         assert "SECRETVAL" not in json.dumps(hook.reduce(p, 1.0))
         assert "SECRETVAL" not in json.dumps(reduce(p, 1.0))
         assert hub.ingest(p)
+    assert hub.rec is not None
     hub.rec.close()
     assert "SECRETVAL" not in rec.read_text()
     assert "SECRETVAL" not in json.dumps(hub.snapshot())
@@ -564,7 +656,15 @@ def test_forwarder_connection_selection_by_scheme():
     assert hook.target("http://127.0.0.1:9/hook") == ("http", "127.0.0.1", 9, "/hook")
     assert hook.target("http://example.invalid/x") == ("http", "example.invalid", 80, "/x")
     assert hook.target("https://example.invalid/x") == ("https", "example.invalid", 443, "/x")
-    for bad in ("ftp://h/x", "file:///etc/passwd", "gopher://h", "//h/x", "", "http:///x", "javascript:1"):
+    for bad in (
+        "ftp://h/x",
+        "file:///etc/passwd",
+        "gopher://h",
+        "//h/x",
+        "",
+        "http:///x",
+        "javascript:1",
+    ):
         assert hook.target(bad) is None
 
 
@@ -579,7 +679,7 @@ def test_forwarder_https_url_never_sends_plaintext():
     try:
         c, _ = srv.accept()
         c.settimeout(1)
-        try:
+        try:  # noqa: SIM105
             data = c.recv(4096)
         except OSError:
             pass
@@ -625,8 +725,13 @@ def test_media_type_is_parsed_not_substring_matched():
             ("application/json", b" 204 "),
             ("Application/JSON; charset=utf-8", b" 204 "),
         ):
-            out = raw_http(port, "POST", "/hook", {"Host": f"127.0.0.1:{port}",
-                           "Content-Type": ct, "Content-Length": len(body)}, body)
+            out = raw_http(
+                port,
+                "POST",
+                "/hook",
+                {"Host": f"127.0.0.1:{port}", "Content-Type": ct, "Content-Length": len(body)},
+                body,
+            )
             assert want in out.split(b"\r\n")[0] + b" ", (ct, out[:40])
     finally:
         stop_daemon(hub, srv)
@@ -637,11 +742,29 @@ def test_negative_or_bad_content_length_rejected_without_reading():
     port = srv.server_port
     try:
         for cl in ("-1", "-100000", "abc", "1e3"):
-            out = raw_http(port, "POST", "/hook", {"Host": f"127.0.0.1:{port}",
-                           "Content-Type": "application/json", "Content-Length": cl}, b'{"a":1}')
+            out = raw_http(
+                port,
+                "POST",
+                "/hook",
+                {
+                    "Host": f"127.0.0.1:{port}",
+                    "Content-Type": "application/json",
+                    "Content-Length": cl,
+                },
+                b'{"a":1}',
+            )
             assert b" 400 " in out.split(b"\r\n")[0] + b" ", (cl, out[:40])
-        out = raw_http(port, "POST", "/hook", {"Host": f"127.0.0.1:{port}",
-                       "Content-Type": "application/json", "Content-Length": "99999"}, b"{}")
+        out = raw_http(
+            port,
+            "POST",
+            "/hook",
+            {
+                "Host": f"127.0.0.1:{port}",
+                "Content-Type": "application/json",
+                "Content-Length": "99999",
+            },
+            b"{}",
+        )
         assert b" 413 " in out.split(b"\r\n")[0] + b" "
     finally:
         stop_daemon(hub, srv)
@@ -667,11 +790,20 @@ def test_daemon_serves_lan_literal_host_and_refuses_unknown_host():
     hub, srv = start_daemon(bind="198.51.100.7", allow_hosts=("viewer.example",))
     port = srv.server_port
     try:
-        for host, want in (("198.51.100.7:8766", b" 200 "), ("viewer.example", b" 200 "), ("evil.example", b" 403 ")):
+        for host, want in (
+            ("198.51.100.7:8766", b" 200 "),
+            ("viewer.example", b" 200 "),
+            ("evil.example", b" 403 "),
+        ):
             out = raw_http(port, "GET", "/healthz", {"Host": host})
             assert want in out.split(b"\r\n")[0] + b" ", (host, out[:40])
-        out = raw_http(port, "POST", "/hook", {"Host": "evil.example", "Content-Type": "application/json",
-                       "Content-Length": "2"}, b"{}")
+        out = raw_http(
+            port,
+            "POST",
+            "/hook",
+            {"Host": "evil.example", "Content-Type": "application/json", "Content-Length": "2"},
+            b"{}",
+        )
         assert b" 404 " in out.split(b"\r\n")[0] + b" " or b" 403 " in out.split(b"\r\n")[0] + b" "
     finally:
         stop_daemon(hub, srv)
@@ -767,11 +899,13 @@ def test_nonfinite_timestamps_are_replaced_by_receipt_time():
         assert math.isfinite(s.created) and s.created == T0
         json.dumps(m.session_view(sid, T0 + 1), allow_nan=False)
         assert m.expire(T0 + 10) == []
-    assert "ts" not in reduce({"hook_event_name": "Stop", "session_id": "s", "ts": float("nan")})
-    assert "dur" not in reduce({"hook_event_name": "PostToolUse", "session_id": "s",
-                                "duration_ms": float("inf")})
-    assert "dur" not in hook.reduce({"hook_event_name": "PostToolUse", "session_id": "s",
-                                     "duration_ms": float("nan")}, 1.0)
+    assert "ts" not in red({"hook_event_name": "Stop", "session_id": "s", "ts": float("nan")})
+    assert "dur" not in red(
+        {"hook_event_name": "PostToolUse", "session_id": "s", "duration_ms": float("inf")}
+    )
+    assert "dur" not in hook.reduce(
+        {"hook_event_name": "PostToolUse", "session_id": "s", "duration_ms": float("nan")}, 1.0
+    )
 
 
 def test_long_call_spans_come_from_individual_calls():
@@ -813,6 +947,7 @@ def test_record_carries_the_effective_timestamp_and_replays_in_order(tmp_path):
     assert hub.ingest({"hook_event_name": "UserPromptSubmit", "session_id": SID})  # no ts
     assert hub.ingest({"hook_event_name": "Stop", "session_id": SID, "ts": time.time() + 3})
     assert hub.ingest({"hook_event_name": "Stop", "session_id": SID, "ts": float("nan")})
+    assert hub.rec is not None
     hub.rec.close()
     lines = [json.loads(x) for x in rec.read_text().splitlines()]
     assert all(math.isfinite(x["ts"]) for x in lines)
@@ -823,7 +958,7 @@ def test_record_carries_the_effective_timestamp_and_replays_in_order(tmp_path):
 def test_pump_flushes_final_membership_only():
     hub = daemon.Hub(Config())
     got = []
-    hub._publish = lambda kind, data: got.append((kind, data.get("sid") or data["session"]["sid"]))
+    hub._publish = lambda kind, data: got.append((kind, data.get("sid") or data["session"]["sid"]))  # ty: ignore[invalid-assignment]  # test double replaces the method
     hub.ingest({"hook_event_name": "UserPromptSubmit", "session_id": SID})
     hub.ingest({"hook_event_name": "SessionEnd", "session_id": SID})
     hub.ingest({"hook_event_name": "UserPromptSubmit", "session_id": SID})  # recreated, same batch
@@ -872,9 +1007,14 @@ def test_settings_fragment_quotes_paths_and_uses_the_generating_interpreter(tmp_
     frag = live_cli.settings_fragment(str(hp))
     cmd = frag["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
     assert shlex.split(cmd) == [sys.executable, str(hp)]
-    p = subprocess.run(cmd, shell=True, input=json.dumps(fat_payload()).encode(), capture_output=True,
-                       env={"TIX_LIVE_URL": f"http://127.0.0.1:{free_port()}/hook", "PATH": "/nonexistent"},
-                       timeout=10)
+    p = subprocess.run(
+        cmd,
+        shell=True,
+        input=json.dumps(fat_payload()).encode(),
+        capture_output=True,
+        env={"TIX_LIVE_URL": f"http://127.0.0.1:{free_port()}/hook", "PATH": "/nonexistent"},
+        timeout=10,
+    )
     assert p.returncode == 0 and p.stdout == b"" and p.stderr == b""
 
 
@@ -900,17 +1040,37 @@ SENTINEL = "SENTINEL-transcript-text-9f3a"
 
 
 def asst(inp, cr, cc, model="example-model-a", text=SENTINEL, **extra):
-    return json.dumps({"type": "assistant", "message": {
-        "model": model, "content": [{"type": "text", "text": text}],
-        "usage": {"input_tokens": inp, "cache_read_input_tokens": cr,
-                  "cache_creation_input_tokens": cc, "output_tokens": 7}}, **extra})
+    return json.dumps(
+        {
+            "type": "assistant",
+            "message": {
+                "model": model,
+                "content": [{"type": "text", "text": text}],
+                "usage": {
+                    "input_tokens": inp,
+                    "cache_read_input_tokens": cr,
+                    "cache_creation_input_tokens": cc,
+                    "output_tokens": 7,
+                },
+            },
+            **extra,
+        }
+    )
 
 
 def test_tail_reader_sums_the_three_input_counts_of_the_newest_record(tmp_path):
     f = tmp_path / "t.jsonl"
-    f.write_text("\n".join([asst(1, 2, 3), json.dumps({"type": "user", "message": SENTINEL}),
-                            asst(10, 2000, 300, model="example-model-b[1m]"),
-                            json.dumps({"type": "user", "message": SENTINEL})]) + "\n")
+    f.write_text(
+        "\n".join(
+            [
+                asst(1, 2, 3),
+                json.dumps({"type": "user", "message": SENTINEL}),
+                asst(10, 2000, 300, model="example-model-b[1m]"),
+                json.dumps({"type": "user", "message": SENTINEL}),
+            ]
+        )
+        + "\n"
+    )
     assert hook.usage_tail(str(f)) == (2310, "example-model-b[1m]")
 
 
@@ -977,8 +1137,8 @@ def test_reducers_agree_on_ctx_and_reject_bad_values():
     p = {"hook_event_name": "Stop", "session_id": "s"}
     assert hook.reduce(p, 1.0, (123, "m-1")) == reduce({**p, "ctx": 123, "model": "m-1"}, 1.0)
     for bad in (0, -5, True, 1.5, "9", 10**12):
-        assert "ctx" not in reduce({**p, "ctx": bad}, 1.0)
-    assert "model" not in reduce({**p, "ctx": 5, "model": "no spaces allowed"}, 1.0)
+        assert "ctx" not in red({**p, "ctx": bad}, 1.0)
+    assert "model" not in red({**p, "ctx": 5, "model": "no spaces allowed"}, 1.0)
     assert "ctx" not in hook.reduce(p, 1.0, (True, "m"))
 
 
@@ -993,7 +1153,7 @@ def test_forwarder_sends_numbers_never_transcript_text(tmp_path):
             self.send_response(204)
             self.end_headers()
 
-        def log_message(self, *a):
+        def log_message(self, format, *args):
             pass
 
     srv = HTTPServer(("127.0.0.1", 0), H)
@@ -1083,43 +1243,88 @@ def test_daemon_context_limit_override_and_sample_contexts():
         for s in mm.sessions.values():
             for a in s.agents.values():
                 if a.ctx:
-                    fr.add(min(4, int(a.ctx / mm.agent_view(s, a, 3_000_000, 1)["ctx"]["limit"] * 5)))
+                    fr.add(
+                        min(4, int(a.ctx / mm.agent_view(s, a, 3_000_000, 1)["ctx"]["limit"] * 5))
+                    )
                 resets += bool(a.ctx_reset)
     assert fr == {0, 1, 2, 3, 4} and resets
 
 
 # ================================================================ tail (hook-free feeder)
 
-import os
+import os  # noqa: E402
 
-from tix.live import tail as live_tail
+from tix.live import tail as live_tail  # noqa: E402
 
 TS0 = "2026-11-22T10:00:%02d.000Z"
 
 
 def cc_user(text, sec, **k):
-    return json.dumps({"type": "user", "sessionId": "sess-tail-1", "cwd": "/work/example-proj",
-                       "timestamp": TS0 % sec, "message": {"role": "user", "content": text}, **k})
+    return json.dumps(
+        {
+            "type": "user",
+            "sessionId": "sess-tail-1",
+            "cwd": "/work/example-proj",
+            "timestamp": TS0 % sec,
+            "message": {"role": "user", "content": text},
+            **k,
+        }
+    )
 
 
 def cc_asst(blocks, sec, stop=None, usage=(10, 2000, 300), model="example-model-a", **k):
-    u = {"input_tokens": usage[0], "cache_read_input_tokens": usage[1],
-         "cache_creation_input_tokens": usage[2], "output_tokens": 5}
-    return json.dumps({"type": "assistant", "sessionId": "sess-tail-1", "cwd": "/work/example-proj",
-                       "timestamp": TS0 % sec, "message": {"role": "assistant", "model": model,
-                       "content": blocks, "stop_reason": stop, "usage": u}, **k})
+    u = {
+        "input_tokens": usage[0],
+        "cache_read_input_tokens": usage[1],
+        "cache_creation_input_tokens": usage[2],
+        "output_tokens": 5,
+    }
+    return json.dumps(
+        {
+            "type": "assistant",
+            "sessionId": "sess-tail-1",
+            "cwd": "/work/example-proj",
+            "timestamp": TS0 % sec,
+            "message": {
+                "role": "assistant",
+                "model": model,
+                "content": blocks,
+                "stop_reason": stop,
+                "usage": u,
+            },
+            **k,
+        }
+    )
 
 
 def cc_use(tid, cmd, name="Bash"):
-    return {"type": "tool_use", "id": tid, "name": name,
-            "input": {"command": cmd, "note": SENTINEL}}
+    return {
+        "type": "tool_use",
+        "id": tid,
+        "name": name,
+        "input": {"command": cmd, "note": SENTINEL},
+    }
 
 
 def cc_result(tid, sec, err=False):
-    return json.dumps({"type": "user", "sessionId": "sess-tail-1", "timestamp": TS0 % sec,
-                       "message": {"role": "user", "content": [
-                           {"type": "tool_result", "tool_use_id": tid, "is_error": err,
-                            "content": SENTINEL + " output"}]}})
+    return json.dumps(
+        {
+            "type": "user",
+            "sessionId": "sess-tail-1",
+            "timestamp": TS0 % sec,
+            "message": {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": tid,
+                        "is_error": err,
+                        "content": SENTINEL + " output",
+                    }
+                ],
+            },
+        }
+    )
 
 
 def mk_tailer(root, since=60 * 24 * 365 * 5):
@@ -1142,23 +1347,44 @@ def write_lines(path, lines, mode="w"):
 
 def test_tail_maps_a_claude_turn_and_never_leaks_text(tmp_path):
     f = tmp_path / "proj" / "sess-tail-1.jsonl"
-    write_lines(f, [
-        cc_user("Please do " + SENTINEL, 0),
-        cc_asst([{"type": "text", "text": SENTINEL}, cc_use("tu1", f"TOKEN={SENTINEL} git status --short")], 1,
-                stop="tool_use"),
-        cc_result("tu1", 3),
-        cc_asst([cc_use("tu2", "ls")], 4, stop="tool_use", usage=(10, 3000, 0)),
-        cc_result("tu2", 5, err=True),
-        cc_asst([{"type": "text", "text": "done " + SENTINEL}], 6, stop="end_turn", usage=(10, 4000, 0)),
-    ])
+    write_lines(
+        f,
+        [
+            cc_user("Please do " + SENTINEL, 0),
+            cc_asst(
+                [
+                    {"type": "text", "text": SENTINEL},
+                    cc_use("tu1", f"TOKEN={SENTINEL} git status --short"),
+                ],
+                1,
+                stop="tool_use",
+            ),
+            cc_result("tu1", 3),
+            cc_asst([cc_use("tu2", "ls")], 4, stop="tool_use", usage=(10, 3000, 0)),
+            cc_result("tu2", 5, err=True),
+            cc_asst(
+                [{"type": "text", "text": "done " + SENTINEL}],
+                6,
+                stop="end_turn",
+                usage=(10, 4000, 0),
+            ),
+        ],
+    )
     t, sent = mk_tailer(tmp_path)
     t.tick(now=time.time())
     kinds = [(e["ev"], e.get("tuid"), e.get("cmd")) for e in sent if e["ev"] != "Notification"]
-    assert kinds == [("UserPromptSubmit", None, None), ("PreToolUse", "tu1", "git status"),
-                     ("PostToolUse", "tu1", None), ("PreToolUse", "tu2", "ls"),
-                     ("PostToolUseFailure", "tu2", None), ("Stop", None, None)]
-    assert all(e["src"] == "tail" and e["sid"] == "sess-tail-1" and e["cwd"] == "/work/example-proj"
-               for e in sent)
+    assert kinds == [
+        ("UserPromptSubmit", None, None),
+        ("PreToolUse", "tu1", "git status"),
+        ("PostToolUse", "tu1", None),
+        ("PreToolUse", "tu2", "ls"),
+        ("PostToolUseFailure", "tu2", None),
+        ("Stop", None, None),
+    ]
+    assert all(
+        e["src"] == "tail" and e["sid"] == "sess-tail-1" and e["cwd"] == "/work/example-proj"
+        for e in sent
+    )
     assert sent[1]["ctx"] == 2310 and sent[1]["model"] == "example-model-a"
     assert max(e["ctx"] for e in sent if "ctx" in e) == 4010
     blob = json.dumps(sent)
@@ -1224,18 +1450,40 @@ def test_tail_subagents_get_lanes_and_finished_ones_are_skipped(tmp_path):
     live = base / "subagents" / "agent-aaa111.jsonl"
     done = base / "subagents" / "agent-bbb222.jsonl"
     (base / "subagents").mkdir(parents=True)
-    (base / "subagents" / "agent-aaa111.meta.json").write_text(json.dumps({"agentType": "Explore", "description": SENTINEL}))
-    sub = lambda s: s.replace('"sessionId"', '"isSidechain": true, "agentId": "aaa111", "sessionId"')
-    write_lines(live, [sub(cc_user("task " + SENTINEL, 0)),
-                       sub(cc_asst([cc_use("s1", "grep -r x")], 1, stop="tool_use", usage=(1, 20000, 0)))])
-    write_lines(done, [sub(cc_user("task", 0)), sub(cc_asst([{"type": "text", "text": "x"}], 1, stop="end_turn"))])
+    (base / "subagents" / "agent-aaa111.meta.json").write_text(
+        json.dumps({"agentType": "Explore", "description": SENTINEL})
+    )
+    sub = lambda s: s.replace(  # noqa: E731
+        '"sessionId"', '"isSidechain": true, "agentId": "aaa111", "sessionId"'
+    )
+    write_lines(
+        live,
+        [
+            sub(cc_user("task " + SENTINEL, 0)),
+            sub(cc_asst([cc_use("s1", "grep -r x")], 1, stop="tool_use", usage=(1, 20000, 0))),
+        ],
+    )
+    write_lines(
+        done,
+        [
+            sub(cc_user("task", 0)),
+            sub(cc_asst([{"type": "text", "text": "x"}], 1, stop="end_turn")),
+        ],
+    )
     t, sent = mk_tailer(tmp_path)
     t.tick(now=time.time())
     assert {e.get("aid") for e in sent} == {"aaa111"}
     assert [e["ev"] for e in sent] == ["SubagentStart", "PreToolUse"]
     assert sent[0]["atype"] == "Explore" and sent[0]["sid"] == "sess-tail-1"
     assert sent[1]["ctx"] == 20001 and SENTINEL not in json.dumps(sent)
-    write_lines(live, [sub(cc_result("s1", 4)), sub(cc_asst([{"type": "text", "text": "x"}], 5, stop="end_turn"))], "a")
+    write_lines(
+        live,
+        [
+            sub(cc_result("s1", 4)),
+            sub(cc_asst([{"type": "text", "text": "x"}], 5, stop="end_turn")),
+        ],
+        "a",
+    )
     os.utime(live, None)
     t.poll(time.time() + 5)
     t.flush()
@@ -1248,9 +1496,15 @@ def test_tail_subagents_get_lanes_and_finished_ones_are_skipped(tmp_path):
 
 def test_tail_interrupt_text_is_a_stop(tmp_path):
     f = tmp_path / "proj" / "sess-tail-1.jsonl"
-    write_lines(f, [cc_user("go", 0), cc_asst([cc_use("t", "sleep 5")], 1, stop="tool_use"),
-                    cc_user("[Request interrupted by user for tool use]", 2),
-                    cc_user("<system-reminder>x</system-reminder>", 3, isMeta=True)])
+    write_lines(
+        f,
+        [
+            cc_user("go", 0),
+            cc_asst([cc_use("t", "sleep 5")], 1, stop="tool_use"),
+            cc_user("[Request interrupted by user for tool use]", 2),
+            cc_user("<system-reminder>x</system-reminder>", 3, isMeta=True),
+        ],
+    )
     t, sent = mk_tailer(tmp_path)
     t.tick(now=time.time())
     assert [e["ev"] for e in sent] == ["UserPromptSubmit", "PreToolUse", "Stop"]
@@ -1259,31 +1513,113 @@ def test_tail_interrupt_text_is_a_stop(tmp_path):
 def codex_rollout(path, sentinel=SENTINEL):
     ids = "01a20517-243e-7cf1-88ca-39cf28969cb6"
     recs = [
-        {"timestamp": TS0 % 0, "type": "session_meta", "payload": {"id": ids, "cwd": "/work/example-cx", "base_instructions": {"text": sentinel}}},
-        {"timestamp": TS0 % 1, "type": "turn_context", "payload": {"model": "example-codex-1", "cwd": "/work/example-cx"}},
-        {"timestamp": TS0 % 1, "type": "event_msg", "payload": {"type": "task_started", "model_context_window": 258400}},
-        {"timestamp": TS0 % 2, "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": sentinel}]}},
-        {"timestamp": TS0 % 3, "type": "response_item", "payload": {"type": "function_call", "name": "exec_command", "call_id": "c1", "arguments": json.dumps({"cmd": f"git diff {sentinel}"})}},
-        {"timestamp": TS0 % 4, "type": "response_item", "payload": {"type": "function_call_output", "call_id": "c1", "output": sentinel}},
-        {"timestamp": TS0 % 4, "type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {"input_tokens": 51000, "output_tokens": 9}, "model_context_window": 258400}}},
-        {"timestamp": TS0 % 5, "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": sentinel}]}},
-        {"timestamp": TS0 % 6, "type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": sentinel}},
+        {
+            "timestamp": TS0 % 0,
+            "type": "session_meta",
+            "payload": {
+                "id": ids,
+                "cwd": "/work/example-cx",
+                "base_instructions": {"text": sentinel},
+            },
+        },
+        {
+            "timestamp": TS0 % 1,
+            "type": "turn_context",
+            "payload": {"model": "example-codex-1", "cwd": "/work/example-cx"},
+        },
+        {
+            "timestamp": TS0 % 1,
+            "type": "event_msg",
+            "payload": {"type": "task_started", "model_context_window": 258400},
+        },
+        {
+            "timestamp": TS0 % 2,
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": sentinel}],
+            },
+        },
+        {
+            "timestamp": TS0 % 3,
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "name": "exec_command",
+                "call_id": "c1",
+                "arguments": json.dumps({"cmd": f"git diff {sentinel}"}),
+            },
+        },
+        {
+            "timestamp": TS0 % 4,
+            "type": "response_item",
+            "payload": {"type": "function_call_output", "call_id": "c1", "output": sentinel},
+        },
+        {
+            "timestamp": TS0 % 4,
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "last_token_usage": {"input_tokens": 51000, "output_tokens": 9},
+                    "model_context_window": 258400,
+                },
+            },
+        },
+        {
+            "timestamp": TS0 % 5,
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": sentinel}],
+            },
+        },
+        {
+            "timestamp": TS0 % 6,
+            "type": "event_msg",
+            "payload": {"type": "task_complete", "last_agent_message": sentinel},
+        },
     ]
     write_lines(path, [json.dumps(r) for r in recs])
     return ids
 
 
 def test_tail_maps_a_codex_rollout(tmp_path):
-    p = tmp_path / "2026" / "11" / "22" / "rollout-2026-11-22T10-00-00-01a20517-243e-7cf1-88ca-39cf28969cb6.jsonl"
+    p = (
+        tmp_path
+        / "2026"
+        / "11"
+        / "22"
+        / "rollout-2026-11-22T10-00-00-01a20517-243e-7cf1-88ca-39cf28969cb6.jsonl"
+    )
     ids = codex_rollout(p)
     t, sent = mk_tailer(tmp_path)
     t.tick(now=time.time())
-    assert [e["ev"] for e in sent] == ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Notification", "Stop"] \
-        or [e["ev"] for e in sent] == ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"]
+    assert [e["ev"] for e in sent] == [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "Notification",
+        "Stop",
+    ] or [e["ev"] for e in sent] == [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "Stop",
+    ]
     pre = [e for e in sent if e["ev"] == "PreToolUse"][0]
     assert pre["tool"] == "exec_command" and pre["cmd"] == "git diff" and pre["sid"] == ids
     ctx = [e for e in sent if "ctx" in e]
-    assert ctx and ctx[0]["ctx"] == 51000 and ctx[0]["lim"] == 258400 and ctx[0]["model"] == "example-codex-1"
+    assert (
+        ctx
+        and ctx[0]["ctx"] == 51000
+        and ctx[0]["lim"] == 258400
+        and ctx[0]["model"] == "example-codex-1"
+    )
     assert SENTINEL not in json.dumps(sent)
     m = Machine(Config())
     for e in sent:
@@ -1331,7 +1667,14 @@ def test_daemon_ignores_tail_events_while_hooks_report_the_session():
     tail_ev = {"ev": "UserPromptSubmit", "sid": "s-x", "src": "tail"}
     assert hub.ingest(tail_ev)
     assert hub.m.sessions["s-x"].src == "tail"
-    assert hub.ingest({"hook_event_name": "PreToolUse", "session_id": "s-x", "tool_name": "Read", "tool_use_id": "h1"})
+    assert hub.ingest(
+        {
+            "hook_event_name": "PreToolUse",
+            "session_id": "s-x",
+            "tool_name": "Read",
+            "tool_use_id": "h1",
+        }
+    )
     assert hub.m.sessions["s-x"].src == "hook"
     before = hub.events
     assert hub.ingest({**tail_ev, "ev": "Stop"})  # accepted but ignored
@@ -1351,11 +1694,11 @@ def test_daemon_ignores_tail_events_while_hooks_report_the_session():
 
 
 def test_src_key_is_only_accepted_as_tail_and_lim_needs_ctx():
-    assert "src" not in reduce({"ev": "Stop", "sid": "s", "src": "hook"})
-    assert reduce({"ev": "Stop", "sid": "s", "src": "tail"})["src"] == "tail"
-    assert "lim" not in reduce({"ev": "Stop", "sid": "s", "lim": 5})
-    assert reduce({"ev": "Stop", "sid": "s", "ctx": 3, "lim": 9})["lim"] == 9
-    assert "lim" not in reduce({"ev": "Stop", "sid": "s", "ctx": 3, "lim": -1})
+    assert "src" not in red({"ev": "Stop", "sid": "s", "src": "hook"})
+    assert red({"ev": "Stop", "sid": "s", "src": "tail"})["src"] == "tail"
+    assert "lim" not in red({"ev": "Stop", "sid": "s", "lim": 5})
+    assert red({"ev": "Stop", "sid": "s", "ctx": 3, "lim": 9})["lim"] == 9
+    assert "lim" not in red({"ev": "Stop", "sid": "s", "ctx": 3, "lim": -1})
 
 
 def test_tail_end_to_end_into_a_real_daemon_and_session_view_marks_the_source(tmp_path):
@@ -1414,14 +1757,28 @@ def states(sent, aid=None, sid="sess-tail-1"):
 
 
 def hand_back(sec):
-    return [cc_asst([{"type": "tool_use", "id": "hb1", "name": "SubagentHandback",
-                      "input": {"message": SENTINEL}}], sec, stop="tool_use"),
-            cc_result("hb1", sec + 1)]
+    return [
+        cc_asst(
+            [
+                {
+                    "type": "tool_use",
+                    "id": "hb1",
+                    "name": "SubagentHandback",
+                    "input": {"message": SENTINEL},
+                }
+            ],
+            sec,
+            stop="tool_use",
+        ),
+        cc_result("hb1", sec + 1),
+    ]
 
 
 def test_tail_handback_tool_result_ends_the_subagent(tmp_path):
-    live = sub_setup(tmp_path, [cc_user("task", 0), cc_asst([cc_use("s1", "ls")], 1, stop="tool_use"),
-                                cc_result("s1", 2)])
+    live = sub_setup(
+        tmp_path,
+        [cc_user("task", 0), cc_asst([cc_use("s1", "ls")], 1, stop="tool_use"), cc_result("s1", 2)],
+    )
     t, sent = mk_tailer(tmp_path)
     t.tick(now=time.time())
     assert states(sent)[AID] != "ended"
@@ -1438,15 +1795,20 @@ def test_tail_handback_tool_result_ends_the_subagent(tmp_path):
 
 
 def notification(sec, status="completed", tid=AID, kind="task-notification"):
-    body = (f"<task-notification><task-id>{tid}</task-id><status>{status}</status>"
-            f"<result>{SENTINEL}</result></task-notification>")
+    body = (
+        f"<task-notification><task-id>{tid}</task-id><status>{status}</status>"
+        f"<result>{SENTINEL}</result></task-notification>"
+    )
     return cc_user(body, sec, origin={"kind": kind})
 
 
 def test_tail_parent_task_notification_ends_the_subagent(tmp_path):
     main = tmp_path / "proj" / "sess-tail-1.jsonl"
     write_lines(main, [cc_user("go", 0)])
-    sub_setup(tmp_path, [cc_user("task", 0), cc_asst([{"type": "text", "text": "thinking"}], 1, stop=None)])
+    sub_setup(
+        tmp_path,
+        [cc_user("task", 0), cc_asst([{"type": "text", "text": "thinking"}], 1, stop=None)],
+    )
     t, sent = mk_tailer(tmp_path)
     t.tick(now=time.time())
     assert states(sent)[AID] == "inference"
@@ -1467,7 +1829,9 @@ def test_tail_parent_task_notification_ends_the_subagent(tmp_path):
 def test_tail_parent_known_before_the_subagent_file_is_seen(tmp_path):
     main = tmp_path / "proj" / "sess-tail-1.jsonl"
     write_lines(main, [cc_user("go", 0), notification(5)])
-    sub_setup(tmp_path, [cc_user("task", 0), cc_asst([{"type": "text", "text": "x"}], 1, stop=None)])
+    sub_setup(
+        tmp_path, [cc_user("task", 0), cc_asst([{"type": "text", "text": "x"}], 1, stop=None)]
+    )
     t, sent = mk_tailer(tmp_path)
     t.tick(now=time.time())  # parents are seeded first, so the subagent is skipped
     assert not [e for e in sent if e.get("aid")]
@@ -1478,18 +1842,40 @@ def test_tail_task_status_attachment_and_sync_agent_result_end_the_subagent(tmp_
         root = tmp_path / mode
         main = root / "proj" / "sess-tail-1.jsonl"
         write_lines(main, [cc_user("go", 0)])
-        sub_setup(root, [cc_user("task", 0), cc_asst([{"type": "text", "text": "x"}], 1, stop=None)])
+        sub_setup(
+            root, [cc_user("task", 0), cc_asst([{"type": "text", "text": "x"}], 1, stop=None)]
+        )
         t, sent = mk_tailer(root)
         t.tick(now=time.time())
         assert states(sent)[AID] == "inference"
         if mode == "attachment":
-            rec = json.dumps({"type": "attachment", "timestamp": TS0 % 8, "attachment": {
-                "type": "task_status", "taskId": AID, "status": "completed", "deltaSummary": SENTINEL}})
+            rec = json.dumps(
+                {
+                    "type": "attachment",
+                    "timestamp": TS0 % 8,
+                    "attachment": {
+                        "type": "task_status",
+                        "taskId": AID,
+                        "status": "completed",
+                        "deltaSummary": SENTINEL,
+                    },
+                }
+            )
         else:
-            rec = json.dumps({"type": "user", "sessionId": "sess-tail-1", "timestamp": TS0 % 8,
-                              "toolUseResult": {"agentId": AID, "status": "completed", "prompt": SENTINEL},
-                              "message": {"role": "user", "content": [
-                                  {"type": "tool_result", "tool_use_id": "ag1", "content": SENTINEL}]}})
+            rec = json.dumps(
+                {
+                    "type": "user",
+                    "sessionId": "sess-tail-1",
+                    "timestamp": TS0 % 8,
+                    "toolUseResult": {"agentId": AID, "status": "completed", "prompt": SENTINEL},
+                    "message": {
+                        "role": "user",
+                        "content": [
+                            {"type": "tool_result", "tool_use_id": "ag1", "content": SENTINEL}
+                        ],
+                    },
+                }
+            )
         write_lines(main, [rec], "a")
         os.utime(main, None)
         t.poll(time.time() + 6)
@@ -1503,9 +1889,18 @@ def test_tail_task_status_attachment_and_sync_agent_result_end_the_subagent(tmp_
     sub_setup(root, [cc_user("task", 0), cc_asst([{"type": "text", "text": "x"}], 1, stop=None)])
     t, sent = mk_tailer(root)
     t.tick(now=time.time())
-    launch = json.dumps({"type": "user", "sessionId": "sess-tail-1", "timestamp": TS0 % 2,
-                         "toolUseResult": {"agentId": AID, "status": "async_launched", "isAsync": True},
-                         "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "ag1", "content": "x"}]}})
+    launch = json.dumps(
+        {
+            "type": "user",
+            "sessionId": "sess-tail-1",
+            "timestamp": TS0 % 2,
+            "toolUseResult": {"agentId": AID, "status": "async_launched", "isAsync": True},
+            "message": {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "ag1", "content": "x"}],
+            },
+        }
+    )
     write_lines(main, [launch], "a")
     os.utime(main, None)
     t.poll(time.time() + 6)
@@ -1516,7 +1911,9 @@ def test_tail_task_status_attachment_and_sync_agent_result_end_the_subagent(tmp_
 def test_tail_records_right_after_a_parent_reported_finish_do_not_revive_the_lane(tmp_path):
     main = tmp_path / "proj" / "sess-tail-1.jsonl"
     write_lines(main, [cc_user("go", 0)])
-    live = sub_setup(tmp_path, [cc_user("task", 0), cc_asst([cc_use("s1", "ls")], 1, stop="tool_use")])
+    live = sub_setup(
+        tmp_path, [cc_user("task", 0), cc_asst([cc_use("s1", "ls")], 1, stop="tool_use")]
+    )
     t, sent = mk_tailer(tmp_path)
     t.tick(now=time.time())
     write_lines(main, [notification(5)], "a")
@@ -1527,7 +1924,14 @@ def test_tail_records_right_after_a_parent_reported_finish_do_not_revive_the_lan
     t.poll(time.time() + 7)
     t.flush()
     assert states(sent)[AID] == "ended"
-    write_lines(live, [sub_rec(cc_user("continue", 40)), sub_rec(cc_asst([cc_use("s2", "ls")], 41, stop="tool_use"))], "a")
+    write_lines(
+        live,
+        [
+            sub_rec(cc_user("continue", 40)),
+            sub_rec(cc_asst([cc_use("s2", "ls")], 41, stop="tool_use")),
+        ],
+        "a",
+    )
     os.utime(live, None)
     t.poll(time.time() + 8)
     t.flush()
@@ -1537,7 +1941,9 @@ def test_tail_records_right_after_a_parent_reported_finish_do_not_revive_the_lan
 def test_tail_quiet_inference_means_done_for_subagents_and_idle_for_main(tmp_path):
     main = tmp_path / "proj" / "sess-tail-1.jsonl"
     write_lines(main, [cc_user("go", 0)])
-    live = sub_setup(tmp_path, [cc_user("task", 0), cc_asst([{"type": "text", "text": "x"}], 1, stop=None)])
+    live = sub_setup(  # noqa: F841
+        tmp_path, [cc_user("task", 0), cc_asst([{"type": "text", "text": "x"}], 1, stop=None)]
+    )
     t, sent = mk_tailer(tmp_path)
     t.tick(now=time.time())
     assert states(sent) == {"main": "inference", AID: "inference"}
@@ -1666,9 +2072,31 @@ def test_tail_notices_a_restart_with_nothing_to_send(tmp_path):
 def test_subagent_cwd_does_not_take_over_the_session():
     m = Machine(Config())
     m.apply({"ev": "UserPromptSubmit", "sid": "s1", "cwd": "/work/main-proj", "ts": 1.0}, now=1.0)
-    m.apply({"ev": "PreToolUse", "sid": "s1", "aid": "sub1", "cwd": "/work/other-tree", "tuid": "t", "tool": "Read", "ts": 2.0}, now=2.0)
+    m.apply(
+        {
+            "ev": "PreToolUse",
+            "sid": "s1",
+            "aid": "sub1",
+            "cwd": "/work/other-tree",
+            "tuid": "t",
+            "tool": "Read",
+            "ts": 2.0,
+        },
+        now=2.0,
+    )
     assert m.sessions["s1"].cwd == "/work/main-proj"
-    m.apply({"ev": "PreToolUse", "sid": "s2", "aid": "sub1", "cwd": "/work/only-sub", "tuid": "t", "tool": "Read", "ts": 2.0}, now=2.0)
+    m.apply(
+        {
+            "ev": "PreToolUse",
+            "sid": "s2",
+            "aid": "sub1",
+            "cwd": "/work/only-sub",
+            "tuid": "t",
+            "tool": "Read",
+            "ts": 2.0,
+        },
+        now=2.0,
+    )
     assert m.sessions["s2"].cwd == "/work/only-sub"  # fallback while the main cwd is unknown
     m.apply({"ev": "UserPromptSubmit", "sid": "s2", "cwd": "/work/real", "ts": 3.0}, now=3.0)
     assert m.sessions["s2"].cwd == "/work/real"
@@ -1677,16 +2105,25 @@ def test_subagent_cwd_does_not_take_over_the_session():
 def test_tail_seed_keeps_a_subagent_resumed_after_the_parent_saw_it_finish(tmp_path):
     main = tmp_path / "proj" / "sess-tail-1.jsonl"
     write_lines(main, [cc_user("go", 0), notification(5)])
-    sub_setup(tmp_path, [cc_user("task", 0), cc_asst([{"type": "text", "text": "x"}], 1, stop="end_turn"),
-                         cc_user("again", 30), cc_asst([cc_use("s9", "sleep 5")], 31, stop="tool_use")])
+    sub_setup(
+        tmp_path,
+        [
+            cc_user("task", 0),
+            cc_asst([{"type": "text", "text": "x"}], 1, stop="end_turn"),
+            cc_user("again", 30),
+            cc_asst([cc_use("s9", "sleep 5")], 31, stop="tool_use"),
+        ],
+    )
     t, sent = mk_tailer(tmp_path)
     t.tick(now=time.time())
     assert states(sent).get(AID) == "tool"
 
 
 def test_tail_failed_handback_does_not_end_the_subagent(tmp_path):
-    live = sub_setup(tmp_path, [cc_user("task", 0), cc_asst([cc_use("s1", "ls")], 1, stop="tool_use"),
-                                cc_result("s1", 2)])
+    live = sub_setup(
+        tmp_path,
+        [cc_user("task", 0), cc_asst([cc_use("s1", "ls")], 1, stop="tool_use"), cc_result("s1", 2)],
+    )
     t, sent = mk_tailer(tmp_path)
     t.tick(now=time.time())
     hb = hand_back(4)
@@ -1702,9 +2139,18 @@ def test_tail_failed_handback_does_not_end_the_subagent(tmp_path):
 def test_tail_codex_seed_reads_the_header_when_the_suffix_has_none(tmp_path):
     ids = "01a20517-243e-7cf1-88ca-39cf28969cb7"
     p = tmp_path / "2026" / "11" / "22" / f"rollout-2026-11-22T10-00-00-{ids}.jsonl"
-    pad = {"timestamp": TS0 % 2, "type": "response_item", "payload": {"type": "message", "role": "user",
-           "content": [{"type": "input_text", "text": "x" * 4000}]}}
-    recs = [{"timestamp": TS0 % 0, "type": "session_meta", "payload": {"id": ids, "cwd": str(tmp_path)}}]
+    pad = {
+        "timestamp": TS0 % 2,
+        "type": "response_item",
+        "payload": {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text", "text": "x" * 4000}],
+        },
+    }
+    recs: list[dict] = [
+        {"timestamp": TS0 % 0, "type": "session_meta", "payload": {"id": ids, "cwd": str(tmp_path)}}
+    ]
     recs += [pad] * 160  # past the seed window
     recs += [{"timestamp": TS0 % 5, "type": "event_msg", "payload": {"type": "task_started"}}]
     write_lines(p, [json.dumps(r) for r in recs])
@@ -1717,10 +2163,14 @@ def test_tail_codex_seed_reads_the_header_when_the_suffix_has_none(tmp_path):
 def test_config_event_carries_the_thresholds_for_open_pages():
     hub = daemon.Hub(Config())
     got = []
-    hub._publish = lambda kind, data: got.append((kind, data))
+    hub._publish = lambda kind, data: got.append((kind, data))  # ty: ignore[invalid-assignment]  # test double replaces the method
     hub.set_config({"cfg": {"long_tool": 3.5, "very_long_tool": 20, "idle_after": 9}})
     kind, data = got[-1]
-    assert kind == "config" and data["cfg"] == {"long_tool": 3.5, "very_long_tool": 20.0, "idle_after": 9.0}
+    assert kind == "config" and data["cfg"] == {
+        "long_tool": 3.5,
+        "very_long_tool": 20.0,
+        "idle_after": 9.0,
+    }
 
 
 def test_hook_seen_is_pruned_once_grace_has_passed():

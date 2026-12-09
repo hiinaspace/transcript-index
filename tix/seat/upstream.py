@@ -36,17 +36,32 @@ import queue
 import re
 import socket
 import threading
-import time
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from . import wire_openai
 
 MODES = ("all", "reply", "tool", "free")
-MODE_HELP = {"all": "break on every request and every reply", "reply": "break on replies only",
-             "tool": "break only on replies with a tool call", "free": "no stops, only record"}
-PASS_PARAMS = ("temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty",
-               "repeat_penalty", "seed", "stop", "max_tokens", "max_completion_tokens", "parallel_tool_calls")
+MODE_HELP = {
+    "all": "break on every request and every reply",
+    "reply": "break on replies only",
+    "tool": "break only on replies with a tool call",
+    "free": "no stops, only record",
+}
+PASS_PARAMS = (
+    "temperature",
+    "top_p",
+    "top_k",
+    "min_p",
+    "presence_penalty",
+    "frequency_penalty",
+    "repeat_penalty",
+    "seed",
+    "stop",
+    "max_tokens",
+    "max_completion_tokens",
+    "parallel_tool_calls",
+)
 NAME_BAD = re.compile(r"[^A-Za-z0-9_-]")
 PLACEHOLDER = re.compile(r"\[(input_image|image_url|input_file|image|file)\]")
 MAX_RESPONSE = 64 * 1024 * 1024
@@ -57,7 +72,7 @@ class Config:
     url: str
     model: str = ""
     key_env: str = ""
-    timeout: float = 600.0      # seconds without a byte from the upstream before giving up
+    timeout: float = 600.0  # seconds without a byte from the upstream before giving up
     _discovered: str = field(default="", repr=False)
 
     def __post_init__(self):
@@ -72,15 +87,21 @@ class Config:
 
     def display(self) -> str:
         u = urlsplit(self.url)
+        assert u.hostname is not None  # checked in __post_init__
         host = u.hostname + (f":{u.port}" if u.port else "")
         return f"{u.scheme}://{host}{u.path.rstrip('/')}"
 
     def info(self) -> dict:
-        return {"url": self.display(), "model": self.model, "key_env": self.key_env,
-                "has_key": bool(self.key())}
+        return {
+            "url": self.display(),
+            "model": self.model,
+            "key_env": self.key_env,
+            "has_key": bool(self.key()),
+        }
 
     def connect(self):
         u = urlsplit(self.url)
+        assert u.hostname is not None  # checked in __post_init__
         cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
         return cls(u.hostname, u.port, timeout=self.timeout)
 
@@ -101,7 +122,7 @@ class Config:
                 data = json.loads(r.read(1 << 20)) if r.status == 200 else {}
                 c.close()
                 self._discovered = str((data.get("data") or [{}])[0].get("id") or "")
-            except (OSError, ValueError, http.client.HTTPException):
+            except OSError, ValueError, http.client.HTTPException:
                 self._discovered = ""
         return self._discovered or "default"
 
@@ -135,8 +156,10 @@ class _Names:
 
 def _custom_description(t: dict) -> str:
     d = (t.get("description") or "").rstrip()
-    d += ("\n\nFreeform tool: pass the complete raw input as the single string argument `input`, "
-          "exactly as the tool expects it, with no JSON escaping of your own.")
+    d += (
+        "\n\nFreeform tool: pass the complete raw input as the single string argument `input`, "
+        "exactly as the tool expects it, with no JSON escaping of your own."
+    )
     f = t.get("format") or {}
     if isinstance(f, dict) and f.get("definition"):
         d += f"\n\nInput grammar ({f.get('syntax') or f.get('type') or 'text'}):\n{f['definition']}"
@@ -167,7 +190,9 @@ def build_request(req: dict, model: str) -> tuple[dict, list[str], dict]:
     if req.get("system"):
         msgs.append({"role": "system", "content": req["system"]})
         if len(req.get("system_parts") or []) > 1:
-            notes.append(f"{len(req['system_parts'])} system/developer parts joined into one system message")
+            notes.append(
+                f"{len(req['system_parts'])} system/developer parts joined into one system message"
+            )
     dropped_reasoning = 0
     dropped_items: list[str] = []
     midsys = 0
@@ -180,7 +205,9 @@ def build_request(req: dict, model: str) -> tuple[dict, list[str], dict]:
         elif role == "item":
             dropped_items.append(str(m.get("kind") or "item"))
         elif role == "tool":
-            msgs.append({"role": "tool", "tool_call_id": m.get("tool_call_id", ""), "content": text})
+            msgs.append(
+                {"role": "tool", "tool_call_id": m.get("tool_call_id", ""), "content": text}
+            )
         elif role == "assistant":
             out: dict = {"role": "assistant", "content": text or None}
             calls = []
@@ -188,12 +215,21 @@ def build_request(req: dict, model: str) -> tuple[dict, list[str], dict]:
                 kind = c.get("kind") or "function"
                 args = c.get("arguments", "")
                 if kind == "custom":
-                    args = json.dumps({"input": args if isinstance(args, str) else json.dumps(args)})
+                    args = json.dumps(
+                        {"input": args if isinstance(args, str) else json.dumps(args)}
+                    )
                 elif not isinstance(args, str):
                     args = json.dumps(args)
-                calls.append({"id": c.get("id") or f"call_{len(calls) + 1}", "type": "function",
-                              "function": {"name": names.get(c.get("name", ""), c.get("namespace", ""), kind),
-                                           "arguments": args}})
+                calls.append(
+                    {
+                        "id": c.get("id") or f"call_{len(calls) + 1}",
+                        "type": "function",
+                        "function": {
+                            "name": names.get(c.get("name", ""), c.get("namespace", ""), kind),
+                            "arguments": args,
+                        },
+                    }
+                )
             if calls:
                 out["tool_calls"] = calls
             msgs.append(out)
@@ -203,12 +239,16 @@ def build_request(req: dict, model: str) -> tuple[dict, list[str], dict]:
         else:
             msgs.append({"role": "user", "content": text})
     if dropped_reasoning:
-        notes.append(f"{dropped_reasoning} reasoning item(s) dropped (no chat-completions equivalent; "
-                     "encrypted content cannot be replayed)")
+        notes.append(
+            f"{dropped_reasoning} reasoning item(s) dropped (no chat-completions equivalent; "
+            "encrypted content cannot be replayed)"
+        )
     if dropped_items:
         notes.append("dropped item type(s): " + ", ".join(sorted(set(dropped_items))))
     if midsys:
-        notes.append(f"{midsys} developer/system message(s) after the first turn sent as user messages")
+        notes.append(
+            f"{midsys} developer/system message(s) after the first turn sent as user messages"
+        )
     if placeholders:
         notes.append(f"{placeholders} image/file part(s) sent as placeholder text only")
 
@@ -217,24 +257,53 @@ def build_request(req: dict, model: str) -> tuple[dict, list[str], dict]:
         kind = t.get("kind")
         label = t.get("label") or t.get("name")
         if kind == "function":
-            tools.append({"type": "function", "function": {
-                "name": names.get(t["name"], t.get("namespace", ""), "function"),
-                "description": t.get("description", ""),
-                "parameters": t.get("parameters") or {"type": "object", "properties": {}}}})
+            tools.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": names.get(t["name"], t.get("namespace", ""), "function"),
+                        "description": t.get("description", ""),
+                        "parameters": t.get("parameters") or {"type": "object", "properties": {}},
+                    },
+                }
+            )
         elif kind == "custom":
-            tools.append({"type": "function", "function": {
-                "name": names.get(t["name"], t.get("namespace", ""), "custom"),
-                "description": _custom_description(t),
-                "parameters": {"type": "object", "properties": {"input": {
-                    "type": "string", "description": "the complete freeform input"}}, "required": ["input"]}}})
-            notes.append(f"freeform tool {label} sent as a function with one string argument `input`")
+            tools.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": names.get(t["name"], t.get("namespace", ""), "custom"),
+                        "description": _custom_description(t),
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "input": {
+                                    "type": "string",
+                                    "description": "the complete freeform input",
+                                }
+                            },
+                            "required": ["input"],
+                        },
+                    },
+                }
+            )
+            notes.append(
+                f"freeform tool {label} sent as a function with one string argument `input`"
+            )
         elif kind == "namespace":
             n = sum(1 for x in req["tools"] if x.get("namespace") == t.get("name"))
-            notes.append(f"namespace {t.get('name')} flattened: its {n} tool(s) are sent as {t.get('name')}__<name>")
+            notes.append(
+                f"namespace {t.get('name')} flattened: its {n} tool(s) are sent as {t.get('name')}__<name>"
+            )
         else:
             notes.append(f"built-in tool dropped: {label} ({kind})")
     params = req.get("params") or {}
-    body: dict = {"model": model, "messages": msgs, "stream": True, "stream_options": {"include_usage": True}}
+    body: dict = {
+        "model": model,
+        "messages": msgs,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
     if tools:
         body["tools"] = tools
     sent = {"stream"}
@@ -251,7 +320,11 @@ def build_request(req: dict, model: str) -> tuple[dict, list[str], dict]:
         if tools or tc == "none":
             body["tool_choice"] = tc
         sent.add("tool_choice")
-    eff = (params.get("reasoning") or {}).get("effort") if isinstance(params.get("reasoning"), dict) else None
+    eff = (
+        (params.get("reasoning") or {}).get("effort")
+        if isinstance(params.get("reasoning"), dict)
+        else None
+    )
     if eff:
         body["reasoning_effort"] = eff
         sent.add("reasoning")
@@ -296,7 +369,9 @@ def map_reply(reply: dict, toolmap: dict) -> tuple[dict, list[str]]:
                     out["arguments"] = v["input"]
                 else:
                     out["arguments"] = a if isinstance(a, str) else json.dumps(a)
-                    notes.append(f"freeform call {info['name']} had no string `input`; raw arguments passed on")
+                    notes.append(
+                        f"freeform call {info['name']} had no string `input`; raw arguments passed on"
+                    )
             else:
                 out["kind"] = "function"
         calls.append(out)
@@ -312,7 +387,9 @@ def tool_matches(pattern: str, call: dict) -> bool:
     for pat in (p.strip() for p in pattern.split(",") if p.strip()):
         if not any(c in pat for c in "*?["):
             pat = f"*{pat}*"
-        if fnmatch.fnmatchcase(name.lower(), pat.lower()) or fnmatch.fnmatchcase(full.lower(), pat.lower()):
+        if fnmatch.fnmatchcase(name.lower(), pat.lower()) or fnmatch.fnmatchcase(
+            full.lower(), pat.lower()
+        ):
             return True
     return False
 
@@ -350,7 +427,7 @@ class Acc:
         if isinstance(obj.get("usage"), dict):
             self.usage = obj["usage"]
         for ch in obj.get("choices") or []:
-            if ch.get("index", 0) != 0:        # n > 1: keep the first choice, not a blend of all
+            if ch.get("index", 0) != 0:  # n > 1: keep the first choice, not a blend of all
                 continue
             d = ch.get("delta") or ch.get("message") or {}
             if isinstance(d.get("content"), str):
@@ -372,17 +449,38 @@ class Acc:
                 self.finish = ch["finish_reason"]
 
     def snapshot(self, done: bool = False) -> dict:
-        fr = self.finish if self.finish in ("stop", "tool_calls", "length", "content_filter") else None
-        return {"text": self.text, "reasoning": self.reasoning,
-                "tool_calls": [{k: v for k, v in c.items() if v != "" or k in ("name", "arguments")}
-                               for _, c in sorted(self.calls.items())],
-                "finish_reason": fr, "upstream_finish": self.finish, "usage": self.usage,
-                "model": self.model, "chunks": self.chunks, "done": done, "delay_ms": 0, "error": None}
+        fr = (
+            self.finish
+            if self.finish in ("stop", "tool_calls", "length", "content_filter")
+            else None
+        )
+        return {
+            "text": self.text,
+            "reasoning": self.reasoning,
+            "tool_calls": [
+                {k: v for k, v in c.items() if v != "" or k in ("name", "arguments")}
+                for _, c in sorted(self.calls.items())
+            ],
+            "finish_reason": fr,
+            "upstream_finish": self.finish,
+            "usage": self.usage,
+            "model": self.model,
+            "chunks": self.chunks,
+            "done": done,
+            "delay_ms": 0,
+            "error": None,
+        }
 
 
 def to_reply(snap: dict) -> dict:
-    return {"text": snap["text"], "reasoning": snap["reasoning"], "tool_calls": snap["tool_calls"],
-            "finish_reason": snap["finish_reason"], "delay_ms": 0, "error": None}
+    return {
+        "text": snap["text"],
+        "reasoning": snap["reasoning"],
+        "tool_calls": snap["tool_calls"],
+        "finish_reason": snap["finish_reason"],
+        "delay_ms": 0,
+        "error": None,
+    }
 
 
 # ---------------------------------------------------------------- network
@@ -416,9 +514,11 @@ class Stream:
     def cancel(self) -> None:
         self.cancelled.set()
         try:
-            sock = self.sock or (self.conn.sock if self.conn else None)   # the response owns it after getresponse()
+            sock = self.sock or (
+                self.conn.sock if self.conn else None
+            )  # the response owns it after getresponse()
             if sock:
-                sock.shutdown(socket.SHUT_RDWR)   # wakes a reader blocked in recv
+                sock.shutdown(socket.SHUT_RDWR)  # wakes a reader blocked in recv
         except OSError:
             pass
         try:
@@ -431,12 +531,14 @@ class Stream:
         acc = self.acc
         try:
             self._request(acc)
-        except Exception as e:                      # noqa: BLE001  (everything becomes an error event)
+        except Exception as e:  # noqa: BLE001  (everything becomes an error event)
             if self.cancelled.is_set():
                 self.q.put(("done", acc.snapshot(done=True)))
             else:
                 msg = self._scrub(f"{type(e).__name__}: {e}")
-                self.q.put(("error", {"status": 502, "message": msg[:600], "partial": acc.snapshot()}))
+                self.q.put(
+                    ("error", {"status": 502, "message": msg[:600], "partial": acc.snapshot()})
+                )
 
     def _request(self, acc: Acc):
         cfg = self.cfg
@@ -444,7 +546,9 @@ class Stream:
         hdr = {"Content-Type": "application/json", "Accept": "text/event-stream, application/json"}
         if cfg.key():
             hdr["Authorization"] = "Bearer " + cfg.key()
-        self.conn.request("POST", cfg.path("/chat/completions"), body=json.dumps(self.body).encode(), headers=hdr)
+        self.conn.request(
+            "POST", cfg.path("/chat/completions"), body=json.dumps(self.body).encode(), headers=hdr
+        )
         self.sock = self.conn.sock
         r = self.conn.getresponse()
         if r.status != 200:
@@ -455,8 +559,16 @@ class Stream:
                 raw = e.get("message", raw) if isinstance(e, dict) else str(e)
             except ValueError:
                 pass
-            self.q.put(("error", {"status": r.status, "message": self._scrub(f"upstream HTTP {r.status}: {raw[:600]}"),
-                                  "partial": acc.snapshot()}))
+            self.q.put(
+                (
+                    "error",
+                    {
+                        "status": r.status,
+                        "message": self._scrub(f"upstream HTTP {r.status}: {raw[:600]}"),
+                        "partial": acc.snapshot(),
+                    },
+                )
+            )
             return
         if "event-stream" not in (r.getheader("Content-Type") or ""):
             with self.lock:
@@ -479,14 +591,30 @@ class Stream:
             if isinstance(obj, dict) and obj.get("error"):
                 e = obj["error"]
                 m = e.get("message", e) if isinstance(e, dict) else e
-                self.q.put(("error", {"status": 502, "message": self._scrub(f"upstream error in stream: {str(m)[:600]}"),
-                                      "partial": acc.snapshot()}))
+                self.q.put(
+                    (
+                        "error",
+                        {
+                            "status": 502,
+                            "message": self._scrub(f"upstream error in stream: {str(m)[:600]}"),
+                            "partial": acc.snapshot(),
+                        },
+                    )
+                )
                 return
             with self.lock:
                 acc.feed(obj)
             self.q.put(("chunk", None))
         if not saw_done and acc.finish is None:
-            self.q.put(("error", {"status": 502, "message": "upstream closed the stream before it finished",
-                                  "partial": acc.snapshot()}))
+            self.q.put(
+                (
+                    "error",
+                    {
+                        "status": 502,
+                        "message": "upstream closed the stream before it finished",
+                        "partial": acc.snapshot(),
+                    },
+                )
+            )
             return
         self.q.put(("done", acc.snapshot(done=True)))

@@ -32,8 +32,17 @@ def _wait(st, tid, tick) -> dict:
 
 
 def _error_reply(err: dict) -> dict:
-    return {"text": "", "reasoning": "", "tool_calls": [], "finish_reason": None, "delay_ms": 0,
-            "error": {"status": int(err.get("status") or 502), "message": str(err.get("message", "upstream error"))}}
+    return {
+        "text": "",
+        "reasoning": "",
+        "tool_calls": [],
+        "finish_reason": None,
+        "delay_ms": 0,
+        "error": {
+            "status": int(err.get("status") or 502),
+            "message": str(err.get("message", "upstream error")),
+        },
+    }
 
 
 def _drain(st, tid, stream, tick):
@@ -76,13 +85,23 @@ def run(seat, tid: int, tick, mode: str | None = None):
     found: list[str] = []
     t = threading.Thread(target=lambda: found.append(cfg.resolve_model()), daemon=True)
     t.start()
-    while t.is_alive():                 # model discovery can be slow; keep the harness serviced meanwhile
+    while t.is_alive():  # model discovery can be slow; keep the harness serviced meanwhile
         t.join(0.2)
         tick()
     model = found[0] if found else "default"
     body, notes, toolmap = upstream.build_request(req, model)
-    st.update(tid, upstream={"url": cfg.display(), "model": model, "body": body,
-                             "view": upstream.view_of(body), "notes": notes, "sent": None, "toolmap": toolmap})
+    st.update(
+        tid,
+        upstream={
+            "url": cfg.display(),
+            "model": model,
+            "body": body,
+            "view": upstream.view_of(body),
+            "notes": notes,
+            "sent": None,
+            "toolmap": toolmap,
+        },
+    )
     step = "hold" if upstream.should_hold_request(mode or seat.mode()[0]) else "send"
     edited = False
     while True:
@@ -93,7 +112,9 @@ def run(seat, tid: int, tick, mode: str | None = None):
                 return a["reply"], "human", None
             if a.get("body") is not None:
                 body, edited = a["body"], True
-        st.update_upstream(tid, sent={"body": body, "view": upstream.view_of(body), "edited": edited})
+        st.update_upstream(
+            tid, sent={"body": body, "view": upstream.view_of(body), "edited": edited}
+        )
         st.update(tid, phase="streaming", partial=None)
         stream = upstream.Stream(cfg, body)
         try:
@@ -103,7 +124,11 @@ def run(seat, tid: int, tick, mode: str | None = None):
         if kind == "error":
             if (mode or seat.mode()[0]) == "free":
                 return _error_reply(payload), "error", None
-            st.update(tid, phase="upstream_error", partial={**payload["partial"], "error": payload["message"]})
+            st.update(
+                tid,
+                phase="upstream_error",
+                partial={**payload["partial"], "error": payload["message"]},
+            )
             a = _wait(st, tid, tick)
             if a["op"] == "answer":
                 return a["reply"], "human", None
@@ -113,7 +138,7 @@ def run(seat, tid: int, tick, mode: str | None = None):
                 if a.get("body") is not None:
                     body, edited = a["body"], True
                 step = "send"
-            else:                                   # resend: hold the request again
+            else:  # resend: hold the request again
                 step = "hold"
             continue
         mapped, mnotes = upstream.map_reply(upstream.to_reply(payload), toolmap)
@@ -132,4 +157,4 @@ def run(seat, tid: int, tick, mode: str | None = None):
             return mapped, "model", None
         if a["op"] == "answer":
             return a["reply"], "human", mapped
-        step = "hold"                               # resend
+        step = "hold"  # resend

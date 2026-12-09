@@ -10,8 +10,8 @@ Nothing is written to disk unless --record FILE (reduced events, JSONL, for repl
 from __future__ import annotations
 
 import ipaddress
-import os
 import json
+import os
 import queue
 import threading
 import time
@@ -26,9 +26,15 @@ PAGE = Path(__file__).with_name("page.html")
 WEB = Path(__file__).with_name("web")
 # page shells served at a route, and the static files under /web/
 ROUTES = {"/iso": "scene.html", "/iso/a": "scene.html", "/iso/b": "scene.html"}
-STATIC = {"mascot.js": "text/javascript", "iso.js": "text/javascript", "view.js": "text/javascript",
-          "layout_a.js": "text/javascript", "layout_b.js": "text/javascript", "scene.js": "text/javascript",
-          "iso.css": "text/css"}
+STATIC = {
+    "mascot.js": "text/javascript",
+    "iso.js": "text/javascript",
+    "view.js": "text/javascript",
+    "layout_a.js": "text/javascript",
+    "layout_b.js": "text/javascript",
+    "scene.js": "text/javascript",
+    "iso.css": "text/css",
+}
 MAX_CONFIG = 64 * 1024
 METRIC_KEYS = ("up", "cpu", "mem", "gpu", "vram", "rx", "pods", "nodata")
 METRICS_STALE = 45.0
@@ -75,9 +81,16 @@ class Sub:
 
 
 class Hub:
-    def __init__(self, cfg: Config, record: str | None = None, bind_host: str = "127.0.0.1",
-                 allow_hosts: tuple = (), hook_grace: float = 300.0,
-                 site: sitefile.Site | None = None, vault=None):
+    def __init__(
+        self,
+        cfg: Config,
+        record: str | None = None,
+        bind_host: str = "127.0.0.1",
+        allow_hosts: tuple = (),
+        hook_grace: float = 300.0,
+        site: sitefile.Site | None = None,
+        vault=None,
+    ):
         self.m = Machine(cfg)
         self.site = site  # None: the page makes a generic box per host it sees
         self.vault = vault  # Path or None; rooms are read from <vault>/desk/rooms
@@ -94,7 +107,7 @@ class Hub:
         self.touched: set[str] = set()
         self.wake = threading.Event()
         self.stop = threading.Event()
-        self.rec = open(record, "a", buffering=1) if record else None
+        self.rec = open(record, "a", buffering=1) if record else None  # noqa: SIM115
         self.events = 0
 
     def ingest(self, payload) -> bool:
@@ -120,7 +133,9 @@ class Hub:
             else:
                 self.hook_seen[e["sid"]] = now
                 if len(self.hook_seen) > 256:  # entries past their grace suppress nothing
-                    self.hook_seen = {k: v for k, v in self.hook_seen.items() if now - v < self.hook_grace}
+                    self.hook_seen = {
+                        k: v for k, v in self.hook_seen.items() if now - v < self.hook_grace
+                    }
             e["ts"] = self.m._ts(e, now)  # one effective timestamp for state and recording
             self.events += 1
             sid = self.m.apply(e, now)
@@ -141,7 +156,9 @@ class Hub:
     def _decorate(self, view: dict | None, rooms: list[dict]) -> dict | None:
         if view:
             s = self.m.sessions.get(view.get("sid", ""))
-            view["room"] = scene.room_for(view.get("label", ""), s.cwd if s else "", rooms, self.vault)
+            view["room"] = scene.room_for(
+                view.get("label", ""), s.cwd if s else "", rooms, self.vault
+            )
             view["home"] = (self.site.host_box(view.get("host", "")) if self.site else None) or ""
         return view
 
@@ -181,11 +198,20 @@ class Hub:
         if isinstance(body.get("rooms"), list):
             rs = []
             for r in body["rooms"][:32]:
-                if isinstance(r, dict) and isinstance(r.get("slug"), str) and isinstance(r.get("projects"), list):
-                    rs.append({"slug": r["slug"][:40], "title": str(r.get("title", r["slug"]))[:40],
-                               "order": float(r.get("order", 0)) if finite(r.get("order", 0)) else 0.0,
-                               "projects": [str(p)[:60] for p in r["projects"][:64]],
-                               **({"control": True} if r.get("control") is True else {})})
+                if (
+                    isinstance(r, dict)
+                    and isinstance(r.get("slug"), str)
+                    and isinstance(r.get("projects"), list)
+                ):
+                    rs.append(
+                        {
+                            "slug": r["slug"][:40],
+                            "title": str(r.get("title", r["slug"]))[:40],
+                            "order": float(r.get("order", 0)) if finite(r.get("order", 0)) else 0.0,
+                            "projects": [str(p)[:60] for p in r["projects"][:64]],
+                            **({"control": True} if r.get("control") is True else {}),
+                        }
+                    )
             self.rooms_override = rs
         cfg = body.get("cfg")
         if isinstance(cfg, dict):
@@ -196,8 +222,17 @@ class Hub:
             self.touched |= set(self.m.sessions)
             self.wake.set()
             c = self.m.cfg  # pages derive states from the thresholds: tell the ones already open
-            self._publish("config", {**self.scene_config(), "cfg": {
-                "long_tool": c.long_tool, "very_long_tool": c.very_long_tool, "idle_after": c.idle_after}})
+            self._publish(
+                "config",
+                {
+                    **self.scene_config(),
+                    "cfg": {
+                        "long_tool": c.long_tool,
+                        "very_long_tool": c.very_long_tool,
+                        "idle_after": c.idle_after,
+                    },
+                },
+            )
 
     def snapshot(self) -> dict:
         rooms = self.rooms()
@@ -262,7 +297,7 @@ def make_handler(hub: Hub):
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"
 
-        def log_message(self, *a):  # quiet
+        def log_message(self, format, *args):  # quiet
             pass
 
         def _host_ok(self) -> bool:  # DNS-rebinding guard
@@ -296,7 +331,7 @@ def make_handler(hub: Hub):
                     else:
                         hub.set_config(body)
                     return self._send(204, b"", "text/plain")
-                except (ValueError, OSError, sitefile.SiteError):
+                except ValueError, OSError, sitefile.SiteError:
                     return self._send(400, b"", "text/plain")
             if self.path != "/hook" or not self._host_ok():
                 return self._send(404, b"", "text/plain")
@@ -327,13 +362,15 @@ def make_handler(hub: Hub):
             if path in ("/", "/index.html"):
                 return self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
             if path in ROUTES:
-                return self._send(200, (WEB / ROUTES[path]).read_bytes(), "text/html; charset=utf-8")
-            if path.startswith("/web/") and path[5:] in STATIC:
-                return self._send(200, (WEB / path[5:]).read_bytes(), STATIC[path[5:]] + "; charset=utf-8")
-            if path == "/state":
                 return self._send(
-                    200, json.dumps(hub.snapshot()).encode(), "application/json"
+                    200, (WEB / ROUTES[path]).read_bytes(), "text/html; charset=utf-8"
                 )
+            if path.startswith("/web/") and path[5:] in STATIC:
+                return self._send(
+                    200, (WEB / path[5:]).read_bytes(), STATIC[path[5:]] + "; charset=utf-8"
+                )
+            if path == "/state":
+                return self._send(200, json.dumps(hub.snapshot()).encode(), "application/json")
             if path == "/healthz":
                 return self._send(200, f"ok events={hub.events}\n".encode(), "text/plain")
             if path == "/events":
@@ -364,7 +401,7 @@ def make_handler(hub: Hub):
                         break
                     self.wfile.write(msg.encode())
                     self.wfile.flush()
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 pass
             finally:
                 hub.unsubscribe(sub)
@@ -372,11 +409,27 @@ def make_handler(hub: Hub):
     return H
 
 
-def serve(host: str, port: int, cfg: Config, record: str | None = None,
-          allow_hosts: tuple = (), hook_grace: float = 300.0, site: sitefile.Site | None = None,
-          vault=None, prometheus: str | None = None, prom_interval: float = 10.0) -> None:
-    hub = Hub(cfg, record, bind_host=host, allow_hosts=allow_hosts, hook_grace=hook_grace,
-              site=site, vault=vault)
+def serve(
+    host: str,
+    port: int,
+    cfg: Config,
+    record: str | None = None,
+    allow_hosts: tuple = (),
+    hook_grace: float = 300.0,
+    site: sitefile.Site | None = None,
+    vault=None,
+    prometheus: str | None = None,
+    prom_interval: float = 10.0,
+) -> None:
+    hub = Hub(
+        cfg,
+        record,
+        bind_host=host,
+        allow_hosts=allow_hosts,
+        hook_grace=hook_grace,
+        site=site,
+        vault=vault,
+    )
     if prometheus and site:
         prom.Poller(prometheus, site, hub.set_metrics, prom_interval).start()
     srv = ThreadingHTTPServer((host, port), make_handler(hub))

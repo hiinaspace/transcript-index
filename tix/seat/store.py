@@ -26,7 +26,7 @@ import threading
 import time
 
 WAITING, ANSWERED, ABANDONED = "waiting", "answered", "abandoned"
-ACTIVE_S = 20.0   # a thread counts as active for this long after its latest request
+ACTIVE_S = 20.0  # a thread counts as active for this long after its latest request
 
 
 def common_prefix(a: list, b: list) -> int:
@@ -45,16 +45,22 @@ def approx_tokens(chars: int) -> int:
 
 def sizes(req: dict) -> dict:
     sysc = len(req.get("system") or "")
-    toolc = sum(len(json.dumps(t["raw"])) if "raw" in t else
-                len(t.get("name", "")) + len(t.get("description", "")) + len(str(t.get("parameters")))
-                for t in req.get("tools", []) if t.get("callable") is not False or "raw" not in t)
+    toolc = sum(
+        len(json.dumps(t["raw"]))
+        if "raw" in t
+        else len(t.get("name", "")) + len(t.get("description", "")) + len(str(t.get("parameters")))
+        for t in req.get("tools", [])
+        if t.get("callable") is not False or "raw" not in t
+    )
     msgc = 0
     for m in req.get("messages", []):
         msgc += len(m.get("text") or "")
         for c in m.get("tool_calls") or []:
             msgc += len(c.get("name", "")) + len(str(c.get("arguments", "")))
     return {
-        "system_chars": sysc, "tools_chars": toolc, "messages_chars": msgc,
+        "system_chars": sysc,
+        "tools_chars": toolc,
+        "messages_chars": msgc,
         "body_bytes": len(req.get("raw", "").encode()),
         "approx_tokens": approx_tokens(sysc + toolc + msgc),
     }
@@ -71,8 +77,8 @@ class Store:
         self._turns: list[dict] = []
         self._version = 0
         self._clock = clock
-        self._alias: dict[str, str] = {}   # raw conversation key -> thread key
-        self._last: dict[str, int] = {}    # thread key -> id of its latest turn
+        self._alias: dict[str, str] = {}  # raw conversation key -> thread key
+        self._last: dict[str, int] = {}  # thread key -> id of its latest turn
         self._actions: dict[int, dict] = {}
 
     def _bump(self):
@@ -87,9 +93,14 @@ class Store:
         for key, tid in sorted(self._last.items(), key=lambda kv: -kv[1]):
             t = self._turns[tid - 1]
             pr = t["request"]
-            if (pr.get("wire") != request.get("wire") or pr.get("lane", "") != request.get("lane", "")
-                    or (pr.get("origin") or {}).get("role", "main") != (request.get("origin") or {}).get("role", "main")
-                    or pr.get("system") != request.get("system") or not pr["messages"]):
+            if (
+                pr.get("wire") != request.get("wire")
+                or pr.get("lane", "") != request.get("lane", "")
+                or (pr.get("origin") or {}).get("role", "main")
+                != (request.get("origin") or {}).get("role", "main")
+                or pr.get("system") != request.get("system")
+                or not pr["messages"]
+            ):
                 continue
             n = common_prefix(pr["messages"], msgs)
             if n == len(pr["messages"]) and (len(msgs) > n or t["state"] == ABANDONED):
@@ -98,7 +109,7 @@ class Store:
 
     def _thread_of(self, request: dict) -> str:
         conv = request.get("conv", "")
-        legacy = not conv and request.get("wire") == "openai-chat"   # pi sends no key: one thread
+        legacy = not conv and request.get("wire") == "openai-chat"  # pi sends no key: one thread
         if (conv or legacy) and conv in self._alias:
             return self._alias[conv]
         if legacy:
@@ -132,12 +143,17 @@ class Store:
         best = None
         for key, tid in self._last.items():
             t = self._turns[tid - 1]
-            if t["role"] == "main" and not (install and t["install"] and t["install"] != install) \
-                    and (best is None or tid > self._last[best]):
+            if (
+                t["role"] == "main"
+                and not (install and t["install"] and t["install"] != install)
+                and (best is None or tid > self._last[best])
+            ):
                 best = key
         return best
 
-    def _role_of(self, request: dict, thread: str, known: bool) -> tuple[str, dict | None, str | None]:
+    def _role_of(
+        self, request: dict, thread: str, known: bool
+    ) -> tuple[str, dict | None, str | None]:
         """(role, side, parent thread) for a new turn. Roles: main, subagent, side. A side is what
         the wire adapter says it is, or, for a kind of request we have no signal for, a request that
         has no tools, opens a thread we have not seen, is not a user turn and arrives while another
@@ -145,10 +161,20 @@ class Store:
         o = request.get("origin") or {}
         role, kind, why = o.get("role", "main"), o.get("kind", ""), o.get("why", "")
         install = o.get("install", "")
-        if role == "main" and not known and request.get("wire") == "openai-responses" \
-                and not o.get("has_tools") and not o.get("user_turn") and self._active_main(install):
-            role, kind, why = "side", "unknown", "no tools, a thread not seen before, while another thread was active"
-        if known and role == "main":       # a thread we took for a side request stays one
+        if (
+            role == "main"
+            and not known
+            and request.get("wire") == "openai-responses"
+            and not o.get("has_tools")
+            and not o.get("user_turn")
+            and self._active_main(install)
+        ):
+            role, kind, why = (
+                "side",
+                "unknown",
+                "no tools, a thread not seen before, while another thread was active",
+            )
+        if known and role == "main":  # a thread we took for a side request stays one
             prev = self._turns[self._last[thread] - 1]
             if prev["role"] == "side":
                 return "side", prev["side"], prev["parent"]
@@ -164,7 +190,11 @@ class Store:
 
     def _adopt_orphans(self, thread: str, install: str) -> None:
         for t in self._turns:
-            if t["role"] == "side" and t["parent"] is None and (not install or not t["install"] or t["install"] == install):
+            if (
+                t["role"] == "side"
+                and t["parent"] is None
+                and (not install or not t["install"] or t["install"] == install)
+            ):
                 t["parent"] = thread
                 t["rev"] += 1
 
@@ -186,9 +216,9 @@ class Store:
                 "answered_at": None,
                 "request": request,
                 "thread": thread,
-                "role": role,         # main | subagent | side
-                "side": side,         # {kind, why} for a side request
-                "parent": parent,     # thread a side request or subagent belongs to
+                "role": role,  # main | subagent | side
+                "side": side,  # {kind, why} for a side request
+                "parent": parent,  # thread a side request or subagent belongs to
                 "install": install,
                 "client": client,
                 # messages[new_from:] are new since the previous request; prefix_changed means
@@ -200,10 +230,10 @@ class Store:
                 "reply": None,
                 "phase": "request_hold",
                 "rev": 0,
-                "upstream": None,     # what will be / was sent upstream (see passthrough.py)
-                "partial": None,      # the model's reply so far while streaming
+                "upstream": None,  # what will be / was sent upstream (see passthrough.py)
+                "partial": None,  # the model's reply so far while streaming
                 "model_reply": None,  # the model's reply as received, when it was edited or discarded
-                "source": None,       # how the final reply came about: model, model-edited, human, error
+                "source": None,  # how the final reply came about: model, model-edited, human, error
             }
             self._turns.append(turn)
             self._last[thread] = turn["id"]
@@ -238,7 +268,9 @@ class Store:
             return True
 
     # -- page / script side
-    def answer(self, tid: int, reply: dict, source: str = "human", model_reply: dict | None = None) -> bool:
+    def answer(
+        self, tid: int, reply: dict, source: str = "human", model_reply: dict | None = None
+    ) -> bool:
         with self._cv:
             if not 1 <= tid <= len(self._turns):
                 return False
@@ -316,6 +348,13 @@ class Store:
                 return None
             return dict(self._turns[tid - 1])
 
+    def turn(self, tid: int) -> dict:
+        """get() for a turn id that must exist: KeyError instead of None."""
+        t = self.get(tid)
+        if t is None:
+            raise KeyError(tid)
+        return t
+
     def summaries(self) -> list[dict]:
         with self._cv:
             return [self._summary(t) for t in self._turns]
@@ -333,9 +372,18 @@ class Store:
         req = t["request"]
         last = req["messages"][-1] if req["messages"] else None
         return {
-            "id": t["id"], "state": t["state"], "phase": t["phase"], "rev": t["rev"], "source": t["source"],
-            "role": t["role"], "side": t["side"], "parent": t["parent"], "wire": t["request"].get("wire", ""),
-            "conv": req_conv(t), "conv_label": t["request"].get("conv_label", ""), "created": t["created"],
+            "id": t["id"],
+            "state": t["state"],
+            "phase": t["phase"],
+            "rev": t["rev"],
+            "source": t["source"],
+            "role": t["role"],
+            "side": t["side"],
+            "parent": t["parent"],
+            "wire": t["request"].get("wire", ""),
+            "conv": req_conv(t),
+            "conv_label": t["request"].get("conv_label", ""),
+            "created": t["created"],
             "reply": rs,
             "last_role": last["role"] if last else None,
             "last_text": ((last.get("text") or "")[:80] if last else ""),

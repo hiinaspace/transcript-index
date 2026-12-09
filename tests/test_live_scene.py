@@ -26,37 +26,57 @@ def test_example_site_parses():
     assert "prom" not in json.dumps(pub)
 
 
-@pytest.mark.parametrize("doc", [
-    [],
-    {"boxes": [{"id": "Bad Id", "label": "x", "kind": "server"}]},
-    {"boxes": [{"id": "a", "label": "x", "kind": "toaster"}]},
-    {"boxes": [{"id": "a", "label": "x", "kind": "node", "parent": "nope"}]},
-    {"boxes": [{"id": "a", "label": "x", "kind": "server"}, {"id": "a", "label": "y", "kind": "server"}]},
-    {"boxes": [{"id": "a", "label": "x", "kind": "server", "patterns": ["("]}]},
-])
+@pytest.mark.parametrize(
+    "doc",
+    [
+        [],
+        {"boxes": [{"id": "Bad Id", "label": "x", "kind": "server"}]},
+        {"boxes": [{"id": "a", "label": "x", "kind": "toaster"}]},
+        {"boxes": [{"id": "a", "label": "x", "kind": "node", "parent": "nope"}]},
+        {
+            "boxes": [
+                {"id": "a", "label": "x", "kind": "server"},
+                {"id": "a", "label": "y", "kind": "server"},
+            ]
+        },
+        {"boxes": [{"id": "a", "label": "x", "kind": "server", "patterns": ["("]}]},
+    ],
+)
 def test_site_rejects_bad(doc):
     with pytest.raises(sitefile.SiteError):
         sitefile.parse(doc)
 
 
-@pytest.mark.parametrize("cmd,want", [
-    ("ssh gpu-box nvidia-smi", "gpu-box"),
-    ("sudo -u me timeout 5 ssh -p 22 me@gpu-box.example ls", "gpu-box"),
-    ("scp f.tar gpu-box:/tmp", "gpu-box"),
-    ('bash -c "ssh agent-box ls"', "agent-box"),
-    ("cc-job run x", "cluster"),
-    ("local-job -- cargo test", "agent-box"),
-    ("cd /work\nssh gpu-box nvidia-smi", "gpu-box"),
-    ("cd /work &&\\\n ssh gpu-box ls", "gpu-box"),
-])
+@pytest.mark.parametrize(
+    "cmd,want",
+    [
+        ("ssh gpu-box nvidia-smi", "gpu-box"),
+        ("sudo -u me timeout 5 ssh -p 22 me@gpu-box.example ls", "gpu-box"),
+        ("scp f.tar gpu-box:/tmp", "gpu-box"),
+        ('bash -c "ssh agent-box ls"', "agent-box"),
+        ("cc-job run x", "cluster"),
+        ("local-job -- cargo test", "agent-box"),
+        ("cd /work\nssh gpu-box nvidia-smi", "gpu-box"),
+        ("cd /work &&\\\n ssh gpu-box ls", "gpu-box"),
+    ],
+)
 def test_command_to_box(cmd, want):
     assert box(cmd) == want
 
 
-@pytest.mark.parametrize("cmd", [
-    "echo ssh node-a", 'git commit -m "ssh gpu-box"', "ssh unknown ls", "ls /tmp", "", "grep ssh gpu-box f",
-    'echo "a\nssh gpu-box ls"', "echo a \\\n ssh gpu-box",
-])
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "echo ssh node-a",
+        'git commit -m "ssh gpu-box"',
+        "ssh unknown ls",
+        "ls /tmp",
+        "",
+        "grep ssh gpu-box f",
+        'echo "a\nssh gpu-box ls"',
+        "echo a \\\n ssh gpu-box",
+    ],
+)
 def test_command_negative(cmd):
     assert box(cmd) is None
 
@@ -64,8 +84,13 @@ def test_command_negative(cmd):
 def test_hook_box_and_privacy(monkeypatch, tmp_path):
     monkeypatch.setenv("TIX_LIVE_SITE", str(EXAMPLE))
     monkeypatch.setenv("TIX_LIVE_HOST", "agent-box")
-    p = {"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash", "tool_use_id": "t1",
-         "tool_input": {"command": "ssh gpu-box SECRETSENTINEL"}}
+    p = {
+        "hook_event_name": "PreToolUse",
+        "session_id": "s1",
+        "tool_name": "Bash",
+        "tool_use_id": "t1",
+        "tool_input": {"command": "ssh gpu-box SECRETSENTINEL"},
+    }
     b = hook.box_for(p)
     assert b == "gpu-box"
     out = hook.reduce(p, 1.0, host=hook.host_name(), box=b)
@@ -90,18 +115,21 @@ class Stub(BaseHTTPRequestHandler):
 
     def do_GET(self):
         from urllib.parse import parse_qs, urlparse
+
         q = parse_qs(urlparse(self.path).query)["query"][0]
         Stub.seen.append(q)
         if Stub.fail:
             self.send_response(500)
             self.end_headers()
             return
-        body = json.dumps({"status": "success", "data": {"result": [{"value": [0, "0.5"]}]}}).encode()
+        body = json.dumps(
+            {"status": "success", "data": {"result": [{"value": [0, "0.5"]}]}}
+        ).encode()
         self.send_response(200)
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, *a):
+    def log_message(self, format, *args):
         pass
 
 
@@ -116,7 +144,11 @@ def stub():
 
 def test_prom_collect(stub):
     out = prom.collect(stub, SITE, timeout=2)
-    assert out["gpu-box"]["cpu"] == 0.5 and out["gpu-box"]["gpu"] == 0.5 and out["gpu-box"]["up"] is False  # stub answers 0.5, below 1
+    assert (
+        out["gpu-box"]["cpu"] == 0.5
+        and out["gpu-box"]["gpu"] == 0.5
+        and out["gpu-box"]["up"] is False
+    )  # stub answers 0.5, below 1
     assert any("gpu-box.example:9100" in q for q in Stub.seen)
     assert any("nvidia_smi_utilization_gpu_ratio" in q and "9835" in q for q in Stub.seen)
     assert any("kube_pod_status_phase" in q for q in Stub.seen)  # override from the site file
@@ -156,8 +188,16 @@ def _feed(cwd, **kw):
 
     f = tail.F("/x/a.jsonl", "claude")
     out: list = []
-    tail.Mapper(f).feed({"type": "user", "sessionId": "s-1", "cwd": cwd, "timestamp": "2026-01-01T00:00:00Z",
-                         "message": {"role": "user", "content": "hi"}}, out)
+    tail.Mapper(f).feed(
+        {
+            "type": "user",
+            "sessionId": "s-1",
+            "cwd": cwd,
+            "timestamp": "2026-01-01T00:00:00Z",
+            "message": {"role": "user", "content": "hi"},
+        },
+        out,
+    )
     return out
 
 
@@ -192,7 +232,9 @@ def test_host_first_writer_wins(capsys):
 def test_vault_named_project_uses_room_that_lists_it_else_lobby():
     listed = [{"slug": "meta", "title": "Meta", "projects": ["vault-dir"]}]
     assert scene.room_of("vault-dir", listed) == "meta"
-    assert scene.room_of("vault-dir", [{"slug": "x", "title": "X", "projects": ["other"]}]) == "lobby"
+    assert (
+        scene.room_of("vault-dir", [{"slug": "x", "title": "X", "projects": ["other"]}]) == "lobby"
+    )
 
 
 def test_control_room_mapping(tmp_path):
@@ -220,9 +262,18 @@ def test_public_rooms_adds_control_only_with_vault():
 
 def test_iso_routes_serve_one_scene():
     from tix.live import daemon
+
     assert set(daemon.ROUTES) == {"/iso", "/iso/a", "/iso/b"}
     assert set(daemon.ROUTES.values()) == {"scene.html"}
-    for f in ("scene.js", "view.js", "layout_a.js", "layout_b.js", "iso.js", "iso.css", "mascot.js"):
+    for f in (
+        "scene.js",
+        "view.js",
+        "layout_a.js",
+        "layout_b.js",
+        "iso.js",
+        "iso.css",
+        "mascot.js",
+    ):
         assert (daemon.WEB / f).exists()
 
 

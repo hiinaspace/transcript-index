@@ -11,9 +11,20 @@ from pathlib import Path
 
 HOOK = Path(__file__).with_name("hook.py")
 EVENTS = [
-    "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
-    "PostToolBatch", "PermissionRequest", "PermissionDenied", "Notification", "SubagentStart",
-    "SubagentStop", "Stop", "StopFailure", "SessionEnd",
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PostToolBatch",
+    "PermissionRequest",
+    "PermissionDenied",
+    "Notification",
+    "SubagentStart",
+    "SubagentStop",
+    "Stop",
+    "StopFailure",
+    "SessionEnd",
 ]
 
 
@@ -45,9 +56,18 @@ def _daemon(a):
         sys.exit("tix live daemon: --prometheus needs --site (the site file holds the queries)")
     from ..rooms import vault_path
 
-    daemon.serve(a.host, a.port, cfg, a.record, tuple(a.allow_host), a.hook_grace * 60,
-                 site=site, vault=vault_path(a.vault), prometheus=a.prometheus,
-                 prom_interval=a.prom_interval)
+    daemon.serve(
+        a.host,
+        a.port,
+        cfg,
+        a.record,
+        tuple(a.allow_host),
+        a.hook_grace * 60,
+        site=site,
+        vault=vault_path(a.vault),
+        prometheus=a.prometheus,
+        prom_interval=a.prom_interval,
+    )
 
 
 def _pos_float(v: str) -> float:
@@ -94,28 +114,56 @@ def add(s) -> None:
     d = sub.add_parser("daemon", help="HTTP ingest + SSE + the page (stdlib only)")
     d.add_argument("--host", default="127.0.0.1")
     d.add_argument("--port", type=int, default=8766)
-    d.add_argument("--allow-host", action="append", default=[], metavar="NAME",
-                   help="also accept this Host header name (repeatable); a non-loopback --host "
-                   "is accepted by its own literal. No authentication either way.")
+    d.add_argument(
+        "--allow-host",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="also accept this Host header name (repeatable); a non-loopback --host "
+        "is accepted by its own literal. No authentication either way.",
+    )
     d.add_argument("--long-tool", type=_pos_float, default=60.0, help="seconds before long_tool")
     d.add_argument("--very-long-tool", type=_pos_float, default=600.0)
-    d.add_argument("--idle-after", type=_pos_float, default=90.0, help="Stop-wait shown as idle after")
+    d.add_argument(
+        "--idle-after", type=_pos_float, default=90.0, help="Stop-wait shown as idle after"
+    )
     d.add_argument("--expire-after", type=_pos_float, default=1800.0, help="drop silent sessions")
-    d.add_argument("--context-limit", type=lambda v: int(_pos_float(v)), default=None, metavar="TOKENS",
-                   help="context window size to show every agent against (default: by model id, "
-                   "200k, or 1M for 1M variants or counts past 200k)")
-    d.add_argument("--hook-grace", type=_pos_float, default=5.0, metavar="MINUTES",
-                   help="tail events for a session are ignored this long after its last hook event")
+    d.add_argument(
+        "--context-limit",
+        type=lambda v: int(_pos_float(v)),
+        default=None,
+        metavar="TOKENS",
+        help="context window size to show every agent against (default: by model id, "
+        "200k, or 1M for 1M variants or counts past 200k)",
+    )
+    d.add_argument(
+        "--hook-grace",
+        type=_pos_float,
+        default=5.0,
+        metavar="MINUTES",
+        help="tail events for a session are ignored this long after its last hook event",
+    )
     d.add_argument("--record", metavar="FILE", help="append reduced events as JSONL")
-    d.add_argument("--site", metavar="FILE", help="site description JSON (boxes the iso sketches draw; "
-                   "see examples/site.example.json)")
-    d.add_argument("--vault", metavar="DIR", help="notes vault whose desk/rooms/*.md define the rooms "
-                   "(default $TIX_VAULT, then ~/org)")
-    d.add_argument("--prometheus", metavar="URL", help="poll this Prometheus for box load (needs --site)")
+    d.add_argument(
+        "--site",
+        metavar="FILE",
+        help="site description JSON (boxes the iso sketches draw; see examples/site.example.json)",
+    )
+    d.add_argument(
+        "--vault",
+        metavar="DIR",
+        help="notes vault whose desk/rooms/*.md define the rooms (default $TIX_VAULT, then ~/org)",
+    )
+    d.add_argument(
+        "--prometheus", metavar="URL", help="poll this Prometheus for box load (needs --site)"
+    )
     d.add_argument("--prom-interval", type=_pos_float, default=10.0, metavar="SECONDS")
     d.set_defaults(f=_daemon)
-    h = sub.add_parser("hook", help="forwarder: hook JSON on stdin, always exits 0 (slow start; "
-                       "prefer `python3 tix/live/hook.py`)")
+    h = sub.add_parser(
+        "hook",
+        help="forwarder: hook JSON on stdin, always exits 0 (slow start; "
+        "prefer `python3 tix/live/hook.py`)",
+    )
     h.set_defaults(f=_hook)
     r = sub.add_parser("replay", help="feed a JSONL into a running daemon")
     r.add_argument("file")
@@ -124,22 +172,52 @@ def add(s) -> None:
     r.add_argument("--port", type=int, default=8766)
     r.add_argument("--loop", action="store_true")
     r.set_defaults(f=_replay)
-    t = sub.add_parser("tail", help="no hooks needed: follow transcript files of running sessions "
-                       "and feed the daemon (states are inferred)")
-    t.add_argument("--url", default=None, help="daemon /hook URL (default: TIX_LIVE_URL or loopback)")
-    t.add_argument("--root", action="append", default=[], metavar="DIR",
-                   help="transcript root (repeatable; default ~/.claude/projects and ~/.codex/sessions)")
-    t.add_argument("--since", type=_pos_float, default=30.0, metavar="MINUTES",
-                   help="follow files modified within this many minutes (default 30)")
-    t.add_argument("--site", default=None, metavar="FILE", help="site description: derive the box a Bash "
-                   "command sends work to (only the box id is sent; default $TIX_LIVE_SITE)")
-    t.add_argument("--machine", default=None, metavar="NAME", help="name this machine is reported as "
-                   "(default $TIX_LIVE_HOST, then the hostname)")
-    t.add_argument("--include-foreign", action="store_true", help="also follow transcripts whose recorded "
-                   "cwd does not exist here (synced copies of another machine's sessions are skipped)")
+    t = sub.add_parser(
+        "tail",
+        help="no hooks needed: follow transcript files of running sessions "
+        "and feed the daemon (states are inferred)",
+    )
+    t.add_argument(
+        "--url", default=None, help="daemon /hook URL (default: TIX_LIVE_URL or loopback)"
+    )
+    t.add_argument(
+        "--root",
+        action="append",
+        default=[],
+        metavar="DIR",
+        help="transcript root (repeatable; default ~/.claude/projects and ~/.codex/sessions)",
+    )
+    t.add_argument(
+        "--since",
+        type=_pos_float,
+        default=30.0,
+        metavar="MINUTES",
+        help="follow files modified within this many minutes (default 30)",
+    )
+    t.add_argument(
+        "--site",
+        default=None,
+        metavar="FILE",
+        help="site description: derive the box a Bash "
+        "command sends work to (only the box id is sent; default $TIX_LIVE_SITE)",
+    )
+    t.add_argument(
+        "--machine",
+        default=None,
+        metavar="NAME",
+        help="name this machine is reported as (default $TIX_LIVE_HOST, then the hostname)",
+    )
+    t.add_argument(
+        "--include-foreign",
+        action="store_true",
+        help="also follow transcripts whose recorded "
+        "cwd does not exist here (synced copies of another machine's sessions are skipped)",
+    )
     t.set_defaults(f=_tail)
     m = sub.add_parser("sim", help="feed a daemon a scripted, seeded scenario (events and metrics)")
-    m.add_argument("--site", default=None, metavar="FILE", help="site file (default: the built-in example)")
+    m.add_argument(
+        "--site", default=None, metavar="FILE", help="site file (default: the built-in example)"
+    )
     m.add_argument("--scenario", default="default")
     m.add_argument("--speed", type=_pos_float, default=1.0)
     m.add_argument("--loop", action="store_true")

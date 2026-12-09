@@ -102,6 +102,7 @@ def parse_claude_code(path: str) -> Session | None:
     cur_kind: str | None = "subagent" if is_sub else "start"
     turn_no = 0
     sp = ClaudeSpans(is_sub)
+    stamped_msgs: set[int] = set()
     for d in _records(path):
         t = d.get("type")
         if t == "api-request":
@@ -233,6 +234,9 @@ def parse_claude_code(path: str) -> Session | None:
                         turn_no += 1
             origin = d.get("origin")
             human = not (isinstance(origin, dict) and origin.get("kind") not in (None, "human"))
+            # Remote Control sessions run with an SDK entrypoint but stamp what S typed as origin human.
+            stamped = isinstance(origin, dict) and origin.get("kind") == "human"
+            n_before = len(s.msgs) if s is not None else 0
             if isinstance(content, str):
                 content = [{"type": "text", "text": content}]
             for b in content or []:
@@ -261,12 +265,19 @@ def parse_claude_code(path: str) -> Session | None:
                         ans = [a for _q, a in ASK_RE.findall(c)]
                         if ans:
                             s.add(Msg(ts, "user", "text", "\n".join(ans), owner=True))
+            if stamped and s is not None:
+                stamped_msgs.update(id(m) for m in s.msgs[n_before:])
     if s is None:
         return None
     if not is_sub and entry and not (entry & INTERACTIVE_ENTRYPOINTS):
-        s.kind = "sdk"  # claude -p / Agent SDK runs: the "user" is a program
-        for m in s.msgs:
-            m.owner = False
+        if stamped_msgs:
+            s.kind = "remote-control"  # SDK entrypoint driven by S from another device
+            for m in s.msgs:
+                m.owner = m.owner and id(m) in stamped_msgs
+        else:
+            s.kind = "sdk"  # claude -p / Agent SDK runs: the "user" is a program
+            for m in s.msgs:
+                m.owner = False
     s.title = title
     s.usage = usage
     s.spans = sp.finish()

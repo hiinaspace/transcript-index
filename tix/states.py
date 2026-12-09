@@ -42,9 +42,15 @@ def tspans(rows) -> list[util.TSpan]:
     for _sid, t0, t1, kind, name, ref, detail in rows:
         try:  # sources keep unparseable timestamps as written; such a span is skipped
             sp = util.TSpan(
-                util.epoch(t0), util.epoch(t1), kind, name, json.loads(detail) if detail else {}, None, ref
+                util.epoch(t0),
+                util.epoch(t1),
+                kind,
+                name,
+                json.loads(detail) if detail else {},
+                None,
+                ref,
             )
-        except (ValueError, TypeError):
+        except ValueError, TypeError:
             continue
         sp.full_len = sp.t1 - sp.t0
         out.append(sp)
@@ -53,10 +59,7 @@ def tspans(rows) -> list[util.TSpan]:
 
 def materialize(spans: list[util.TSpan], lo: float, hi: float) -> list[tuple]:
     """Rows (t0, t1, state, name, wlen) for one thread living in [lo, hi]."""
-    return [
-        (a, b, st, nm, ln)
-        for a, b, st, nm, ln in util.partition_keep_len(spans, lo, hi)
-    ]
+    return [(a, b, st, nm, ln) for a, b, st, nm, ln in util.partition_keep_len(spans, lo, hi)]
 
 
 def rebuild_session(con: sqlite3.Connection, sid: str) -> int:

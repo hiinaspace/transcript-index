@@ -56,7 +56,9 @@ class Site:
 
     def public(self) -> list[dict]:
         """What the page may see: identity and structure only, never patterns or selectors."""
-        return [{"id": b.id, "label": b.label, "kind": b.kind, "parent": b.parent} for b in self.boxes]
+        return [
+            {"id": b.id, "label": b.label, "kind": b.kind, "parent": b.parent} for b in self.boxes
+        ]
 
     def children(self, box_id: str) -> list[Box]:
         return [b for b in self.boxes if b.parent == box_id]
@@ -78,7 +80,11 @@ class Site:
 def _strlist(v, what: str, rx=None) -> list[str]:
     if v is None:
         return []
-    if not isinstance(v, list) or len(v) > MAX_LIST or not all(isinstance(x, str) and x and len(x) <= 200 for x in v):
+    if (
+        not isinstance(v, list)
+        or len(v) > MAX_LIST
+        or not all(isinstance(x, str) and x and len(x) <= 200 for x in v)
+    ):
         raise SiteError(f"{what}: expected a list of at most {MAX_LIST} short strings")
     if rx is not None and not all(rx.fullmatch(x) for x in v):
         raise SiteError(f"{what}: unexpected characters")
@@ -98,7 +104,9 @@ def _prom(v) -> dict:
             out[k] = v[k]
     q = v.get("queries")
     if q is not None:
-        if not isinstance(q, dict) or not all(k in QUERY_KEYS and isinstance(x, str) and len(x) <= 600 for k, x in q.items()):
+        if not isinstance(q, dict) or not all(
+            k in QUERY_KEYS and isinstance(x, str) and len(x) <= 600 for k, x in q.items()
+        ):
             raise SiteError("prom.queries: keys must be one of " + ", ".join(QUERY_KEYS))
         out["queries"] = dict(q)
     return out
@@ -106,7 +114,7 @@ def _prom(v) -> dict:
 
 def parse(obj) -> Site:
     if not isinstance(obj, dict) or not isinstance(obj.get("boxes"), list):
-        raise SiteError("site: expected {\"boxes\": [...]}")
+        raise SiteError('site: expected {"boxes": [...]}')
     if not 0 < len(obj["boxes"]) <= MAX_BOXES:
         raise SiteError(f"site: between 1 and {MAX_BOXES} boxes")
     boxes: list[Box] = []
@@ -135,12 +143,20 @@ def parse(obj) -> Site:
                 re.compile(p)
             except re.error as e:
                 raise SiteError(f"box {bid}: bad pattern {p!r}: {e}") from None
-        boxes.append(Box({
-            "id": bid, "label": label, "kind": kind, "parent": parent,
-            "hosts": _strlist(raw.get("hosts"), f"box {bid} hosts", HOST_RE),
-            "ssh": _strlist(raw.get("ssh"), f"box {bid} ssh"),
-            "patterns": pats, "prom": _prom(raw.get("prom")),
-        }))
+        boxes.append(
+            Box(
+                {
+                    "id": bid,
+                    "label": label,
+                    "kind": kind,
+                    "parent": parent,
+                    "hosts": _strlist(raw.get("hosts"), f"box {bid} hosts", HOST_RE),
+                    "ssh": _strlist(raw.get("ssh"), f"box {bid} ssh"),
+                    "patterns": pats,
+                    "prom": _prom(raw.get("prom")),
+                }
+            )
+        )
     ids = {b.id: b for b in boxes}
     for b in boxes:
         if b.parent:
@@ -167,7 +183,22 @@ def load(path: str) -> Site:
 # ---- command -> box ----------------------------------------------------------------------
 
 _SSH_ARG_OPTS = frozenset("bcDEeFIiJLlmOopQRSWw")  # ssh options that take a value
-_WRAPPERS = frozenset("sudo time nohup nice ionice exec command stdbuf setsid timeout env doas".split())
+_WRAPPERS = frozenset(
+    [
+        "sudo",
+        "time",
+        "nohup",
+        "nice",
+        "ionice",
+        "exec",
+        "command",
+        "stdbuf",
+        "setsid",
+        "timeout",
+        "env",
+        "doas",
+    ]
+)
 _SUDO_ARG = frozenset({"-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"})
 _OPS = frozenset({";", "&&", "||", "|", "&", "|&", "(", ")", ";;"})
 _ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
@@ -244,7 +275,9 @@ def _by_alias(site: Site, host: str) -> str | None:
         return None
     for b in site.boxes:
         for al in b.ssh:
-            if host == al.lower() or (any(c in al for c in "*?[") and fnmatch.fnmatchcase(host, al.lower())):
+            if host == al.lower() or (
+                any(c in al for c in "*?[") and fnmatch.fnmatchcase(host, al.lower())
+            ):
                 return b.id
     return None
 

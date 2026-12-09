@@ -181,7 +181,7 @@ def remap(con: sqlite3.Connection, recent_days: int | None = None, dry: bool = F
     ideas = {os.path.basename(p)[:-3] for p in glob.glob(f"{VAULT}/ideas/*.md")}
     short = {k: v for k, v in mapper.alias_all.items() if len(k) == 4}
     title_re = (
-        re.compile(r"(?<![\w-])(" + "|".join(map(re.escape, short)) + r")(?![\w])", re.I)
+        re.compile(r"(?<![\w-])(" + "|".join(re.escape(k) for k in short) + r")(?![\w])", re.I)
         if short
         else None
     )
@@ -227,11 +227,15 @@ def remap(con: sqlite3.Connection, recent_days: int | None = None, dry: bool = F
             # A session started inside a worktree or a dash-suffixed checkout.
             for cd in code_dirs:
                 if cwd.startswith(cd + "/"):
-                    sl = dir_project(cwd[len(cd) + 1 :].split("/", 1)[0], mapper.alias_all, A.norm, parents)
+                    sl = dir_project(
+                        cwd[len(cd) + 1 :].split("/", 1)[0], mapper.alias_all, A.norm, parents
+                    )
                     if sl:
                         how, slug = "worktree", sl
             if slug is None:
-                votes = path_votes(touched, vault, code_dirs, mapper.alias_all, A.norm, parents, reports, ideas)
+                votes = path_votes(
+                    touched, vault, code_dirs, mapper.alias_all, A.norm, parents, reports, ideas
+                )
                 for h in ("worktree", "report", "idea"):
                     if votes[h]:
                         how, slug = h, votes[h].most_common(1)[0][0]

@@ -45,7 +45,18 @@ def build(path: str, n: int = 20000, seed: int = 7, end: float | None = None) ->
         if not is_sub:
             roots.append((sid, a, b, proj))
         sess.append(
-            (sid, "claude-code", "x", "x", parent, "subagent" if parent else "interactive", f"session {i}", util.iso(a), util.iso(b), proj)
+            (
+                sid,
+                "claude-code",
+                "x",
+                "x",
+                parent,
+                "subagent" if parent else "interactive",
+                f"session {i}",
+                util.iso(a),
+                util.iso(b),
+                proj,
+            )
         )
         t = a
         k = 0
@@ -58,7 +69,11 @@ def build(path: str, n: int = 20000, seed: int = 7, end: float | None = None) ->
             elif r < 0.68:
                 kind, ln, name = "wait_background", rng.uniform(20, 1200), "bg"
             elif r < 0.84:
-                kind, ln, name = "wait_s", rng.choice([20, 120, 900, 3000, 9000]) * rng.random() + 5, None
+                kind, ln, name = (
+                    "wait_s",
+                    rng.choice([20, 120, 900, 3000, 9000]) * rng.random() + 5,
+                    None,
+                )
             elif r < 0.92:
                 kind, ln, name = "subagent", rng.uniform(30, 900), None
             else:
@@ -68,14 +83,25 @@ def build(path: str, n: int = 20000, seed: int = 7, end: float | None = None) ->
             t = e
             k += 1
         for j in range(3):
-            use.append((f"u{i}-{j}", sid, util.iso(rng.uniform(a, b)), rng.randrange(10, 400), rng.randrange(0, 90000), 5, rng.randrange(20, 3000)))
+            use.append(
+                (
+                    f"u{i}-{j}",
+                    sid,
+                    util.iso(rng.uniform(a, b)),
+                    rng.randrange(10, 400),
+                    rng.randrange(0, 90000),
+                    5,
+                    rng.randrange(20, 3000),
+                )
+            )
     con.executemany(
         "INSERT INTO sessions(sid, service, vendor, source, parent_sid, kind, title, started, ended, project) VALUES (?,?,?,?,?,?,?,?,?,?)",
         sess,
     )
     con.executemany("INSERT INTO states(sid, t0, t1, state, name, wlen) VALUES (?,?,?,?,?,?)", st)
     con.executemany(
-        "INSERT INTO usage(usage_key, sid, ts, input, cache_read, cache_write, output) VALUES (?,?,?,?,?,?,?)", use
+        "INSERT INTO usage(usage_key, sid, ts, input, cache_read, cache_write, output) VALUES (?,?,?,?,?,?,?)",
+        use,
     )
     con.commit()
     con.close()
