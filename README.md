@@ -32,6 +32,10 @@ uv run tix stats
 uv run tix sql "select ..."
 ```
 
+`tix` can also go on PATH: `./deploy` nix-builds main of the repo named by
+`git config tix.deploy-repo` into `~/.local/state/tix/current` and links `~/.local/bin/tix`
+to it (`./deploy --check` shows the pinned rev). Use `uv run tix` in the checkout while changing tix itself.
+
 ## Seat: be the model for a terminal agent harness (`tix seat`)
 
 A debugger-from-the-inside for coding-agent harnesses. The harness (first target: pi, the minimal

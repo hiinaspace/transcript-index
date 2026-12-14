@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# deploy: install one pinned tix commit and put it on PATH (same shape as leash's deploy).
+#
+#   ./deploy [REV] [HOST...]      default: main of the deploy repo; this host
+#   ./deploy --check [HOST...]    show what each host runs, change nothing
+#
+# nix builds the commit from the deploy repo (`git config tix.deploy-repo`, a
+# flake URL such as git+ssh://host/path/transcript-index.git, kept in this
+# checkout's local config) into ~/.local/state/tix/current (a GC root), and
+# ~/.local/bin/tix becomes a link into it. The index stays in the checkout's
+# data/, so the host holding it is the only default. Nothing needs root.
+set -euo pipefail
+REPO="$(git -C "$(dirname "$0")" config --get tix.deploy-repo)" || {
+  echo "deploy: set git config tix.deploy-repo to the flake URL to build from" >&2; exit 2; }
+BINS=(tix)
+check=0
+if [ "${1:-}" = --check ]; then check=1; shift; fi
+rev="${1:-}"
+if [ -n "$rev" ] && [[ "$rev" =~ ^[0-9a-f]{7,40}$ ]]; then shift; else rev=""; fi
+hosts=("$@")
+[ ${#hosts[@]} -gt 0 ] || hosts=("$(hostname -s)")
+if [ -z "$rev" ] && [ "$check" = 0 ]; then
+  rev="$(git ls-remote "${REPO#git+}" refs/heads/main | cut -f1)"
+fi
+
+remote() {  # host script...
+  local h="$1"; shift
+  if [ "$h" = "$(hostname -s)" ]; then bash -s -- "$@"; else ssh "$h" bash -s -- "$@"; fi
+}
+
+status_script='
+for b in '"${BINS[*]}"'; do printf "%s=%s " "$b" "$(readlink -f "$HOME/.local/bin/$b" 2>/dev/null || echo missing)"; done
+printf "\nrev=%s\n" "$(cat "$HOME/.local/state/tix/rev" 2>/dev/null || echo none)"
+'
+
+install_script='
+set -euo pipefail
+repo="$1" rev="$2"; shift 2
+st="$HOME/.local/state/tix"
+mkdir -p "$st/replaced" "$HOME/.local/bin"
+out="$(nix build --out-link "$st/current" --print-out-paths "$repo?rev=$rev#tix")"
+for b in "$@"; do
+  dst="$HOME/.local/bin/$b"
+  if [ -e "$dst" ] && [ ! -L "$dst" ]; then mv "$dst" "$st/replaced/$b.$(date +%Y%m%d%H%M%S)"; fi
+  ln -sfn "$st/current/bin/$b" "$dst"
+done
+echo "$rev" > "$st/rev"
+echo "$out"
+'
+
+for h in "${hosts[@]}"; do
+  if [ "$check" = 0 ]; then
+    echo "== $h: installing ${rev:0:12}"
+    remote "$h" "$REPO" "$rev" "${BINS[@]}" <<<"$install_script" | tail -1
+  fi
+  remote "$h" <<<"$status_script" | sed "s/^/== $h: /"
+done
