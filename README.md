@@ -36,6 +36,24 @@ uv run tix sql "select ..."
 `git config tix.deploy-repo` into `~/.local/state/tix/current` and links `~/.local/bin/tix`
 to it (`./deploy --check` shows the pinned rev). Use `uv run tix` in the checkout while changing tix itself.
 
+### One index, several hosts
+
+When the agent logs of several machines meet on one host by Syncthing, index them there and
+pull read-only copies elsewhere:
+
+- On the main host, run `tix ingest --quick --workers 1` hourly (a user timer). Only changed
+  files are re-parsed. `TIX_HOME_ALIASES` names the other hosts' home directories so their
+  paths map to projects like this host's.
+- `host` comes from Syncthing, not from where the file sits: `tix/hosts.py` asks the local
+  Syncthing REST API for the file's version vector, and the device with the lowest counter
+  made it. Devices reached only through a relay peer get names from `~/.config/tix/devices`
+  (`SHORTID name` per line). `tix hosts` backfills existing sessions.
+- After moving an index to a host whose home differs, `tix rehome OLD NEW` rewrites stored
+  paths so unchanged files aren't parsed again (Syncthing keeps mtimes).
+- Elsewhere, `./pull` copies the main index page by page with `sqlite3_rsync` from
+  `git config tix.pull-from` (`HOST:/path/to/tix.db`); `./deploy` installs `sqlite3_rsync`
+  on both ends. Never ingest into a pulled copy.
+
 ## Seat: be the model for a terminal agent harness (`tix seat`)
 
 A debugger-from-the-inside for coding-agent harnesses. The harness (first target: pi, the minimal
