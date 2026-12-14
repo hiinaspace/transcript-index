@@ -12,7 +12,7 @@
 set -euo pipefail
 REPO="$(git -C "$(dirname "$0")" config --get tix.deploy-repo)" || {
   echo "deploy: set git config tix.deploy-repo to the flake URL to build from" >&2; exit 2; }
-BINS=(tix)
+BINS=(tix sqlite3_rsync)
 check=0
 if [ "${1:-}" = --check ]; then check=1; shift; fi
 rev="${1:-}"
@@ -39,10 +39,13 @@ repo="$1" rev="$2"; shift 2
 st="$HOME/.local/state/tix"
 mkdir -p "$st/replaced" "$HOME/.local/bin"
 out="$(nix build --out-link "$st/current" --print-out-paths "$repo?rev=$rev#tix")"
+nix build --out-link "$st/sqlite-rsync" "$repo?rev=$rev#sqlite-rsync"
 for b in "$@"; do
   dst="$HOME/.local/bin/$b"
+  src="$st/current/bin/$b"
+  [ -e "$src" ] || src="$st/sqlite-rsync/bin/$b"
   if [ -e "$dst" ] && [ ! -L "$dst" ]; then mv "$dst" "$st/replaced/$b.$(date +%Y%m%d%H%M%S)"; fi
-  ln -sfn "$st/current/bin/$b" "$dst"
+  ln -sfn "$src" "$dst"
 done
 echo "$rev" > "$st/rev"
 echo "$out"

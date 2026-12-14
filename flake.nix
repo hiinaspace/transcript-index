@@ -29,6 +29,8 @@
           pythonImportsCheck = [ "tix.cli" ];
           meta.mainProgram = "tix";
         };
+        # Ships the index between hosts (./pull); deploy links it beside tix.
+        sqlite-rsync = pkgs.sqlite-rsync;
         default = tix;
       });
     };

@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import re
 import sqlite3
 import sys
@@ -66,7 +67,66 @@ def cmd_ingest(a):
 
     con = db.connect(a.db)
     only = set(a.only.split(",")) if a.only else None
-    run(con, only=only, force=a.force, workers=a.workers, respan=a.respan)
+    run(con, only=only, force=a.force, workers=a.workers, respan=a.respan, quick=a.quick)
+
+
+LIVE_SOURCES = ("cc-jsonl", "codex-rollout", "agy-brain")
+
+
+def cmd_hosts(a):
+    """Set each live-log session's host from the Syncthing origin of its file."""
+    from collections import Counter
+
+    from .hosts import HOST, Origins
+
+    con = db.connect(a.db, readonly=a.dry_run)
+    o = Origins()
+    if not o.base:
+        raise SystemExit("tix hosts: no Syncthing config with an API key found")
+    rows = con.execute(
+        f"SELECT sid, host, file FROM sessions WHERE file IS NOT NULL AND source IN"
+        f" ({','.join('?' * len(LIVE_SOURCES))})",
+        LIVE_SOURCES,
+    ).fetchall()
+    moves: Counter = Counter()
+    for i, (sid, old, f) in enumerate(rows):
+        dev = o.device(f)
+        if o.failed:
+            raise SystemExit("tix hosts: Syncthing stopped answering; nothing more changed")
+        if dev:
+            new = o.names.get(dev, f"syncthing:{dev}")
+        elif os.path.exists(f):
+            new = HOST  # here and unknown to Syncthing: made on this host
+        else:
+            # No record and no file (e.g. Codex's machine-local archive on another host):
+            # "this host" would be a guess, so keep what the index has.
+            moves[(old, "(unknown, kept)")] += 1
+            continue
+        moves[(old, new)] += 1
+        if new != old and not a.dry_run:
+            con.execute("UPDATE sessions SET host=? WHERE sid=?", (new, sid))
+        if i % 2000 == 1999 and not a.dry_run:
+            con.commit()
+    if not a.dry_run:
+        con.commit()
+    for (old, new), n in sorted(moves.items(), key=lambda x: -x[1]):
+        print(f"{n:7d}  {old or '-'} -> {new}")
+
+
+def cmd_rehome(a):
+    """Rewrite a path prefix in files.path and sessions.file, after moving the index to a host
+    whose replicated logs live under another home, so unchanged files are not re-parsed."""
+    old, new = a.old.rstrip("/") + "/", a.new.rstrip("/") + "/"
+    con = db.connect(a.db)
+    n = len(old) + 1
+    for table, col in (("files", "path"), ("sessions", "file")):
+        cur = con.execute(
+            f"UPDATE OR REPLACE {table} SET {col} = ? || substr({col}, ?)"
+            f" WHERE substr({col}, 1, ?) = ?",
+            (new, n, len(old), old),
+        )
+        print(f"{table}.{col}: {cur.rowcount} rows")
+    con.commit()
 
 
 def cmd_remap(a):
@@ -627,7 +687,17 @@ def main(argv=None):
         help="re-parse live Claude Code/Codex logs to (back)fill spans; leaves exports alone",
     )
     s.add_argument("--workers", type=int, default=6)
+    s.add_argument("--quick", action="store_true", help="remap only sessions active in 3 days")
     s.set_defaults(f=cmd_ingest)
+
+    s = sub.add_parser("hosts", help="set live-log sessions' host from Syncthing file origins")
+    s.add_argument("--dry-run", action="store_true", help="change nothing; print old -> new counts")
+    s.set_defaults(f=cmd_hosts)
+
+    s = sub.add_parser("rehome", help="rewrite a path prefix in the files and sessions tables")
+    s.add_argument("old")
+    s.add_argument("new")
+    s.set_defaults(f=cmd_rehome)
 
     s = sub.add_parser("usage", help="token usage grouped by project/model/...")
     s.add_argument("--days", type=int, default=14)

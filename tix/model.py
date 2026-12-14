@@ -161,8 +161,8 @@ def write(con: sqlite3.Connection, s: Session, append_only: bool = False) -> str
     con.execute(
         "INSERT OR REPLACE INTO sessions(sid, service, vendor, source, native_id, parent_sid, kind,"
         " host, cwd, title, started, ended, hint, paths, file, n_msgs, project, map_how)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,"
-        " (SELECT project FROM sessions WHERE sid=?), (SELECT map_how FROM sessions WHERE sid=?))",
+        " VALUES (?,?,?,?,?,?,?,coalesce(?, (SELECT host FROM sessions WHERE sid=?)),"
+        " ?,?,?,?,?,?,?,?, (SELECT project FROM sessions WHERE sid=?), (SELECT map_how FROM sessions WHERE sid=?))",
         (
             s.sid,
             s.service,
@@ -172,6 +172,7 @@ def write(con: sqlite3.Connection, s: Session, append_only: bool = False) -> str
             s.parent_sid,
             s.kind,
             s.host,
+            s.sid,
             s.cwd,
             s.title,
             min(tss) if tss else None,

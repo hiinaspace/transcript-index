@@ -18,6 +18,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from . import sources as S
+from .hosts import Origins
 from .mapping import remap
 from .model import write
 
@@ -53,7 +54,7 @@ def _parse_agy(p):
     return S.parse_antigravity(p)
 
 
-def _live(con, name, files, parser, source, workers, titles=None):
+def _live(con, name, files, parser, source, workers, titles=None, origins=None):
     todo = []
     for p in files:
         try:
@@ -71,6 +72,8 @@ def _live(con, name, files, parser, source, workers, titles=None):
             if s is not None:
                 if titles and not s.title:
                     s.title = titles.get(s.native_id)
+                if origins is not None:
+                    s.host = origins.host(p)
                 c[write(con, s)] += 1
             _mark(con, p, size, mtime, source)
             if i % 200 == 199:
@@ -121,14 +124,36 @@ def run(
         con.execute("DELETE FROM files WHERE source IN ('cc-jsonl', 'codex-rollout', 'agy-brain')")
         only = only or {"claude-code", "codex", "antigravity"}
     ex = export_files() if only != {"quota"} else {}
+    origins = Origins()
     if want("claude-code"):
-        _log(_live(con, "claude-code", S.claude_code_files(), _parse_cc, "cc-jsonl", workers))
+        _log(
+            _live(
+                con,
+                "claude-code",
+                S.claude_code_files(),
+                _parse_cc,
+                "cc-jsonl",
+                workers,
+                origins=origins,
+            )
+        )
     if want("codex"):
         titles = S.codex_titles()
-        _log(_live(con, "codex", S.codex_files(), _parse_codex, "codex-rollout", workers, titles))
+        _log(
+            _live(
+                con,
+                "codex",
+                S.codex_files(),
+                _parse_codex,
+                "codex-rollout",
+                workers,
+                titles,
+                origins,
+            )
+        )
     if want("antigravity"):
         files = S.antigravity_files()
-        _log(_live(con, "antigravity", files, _parse_agy, "agy-brain", workers))
+        _log(_live(con, "antigravity", files, _parse_agy, "agy-brain", workers, origins=origins))
     if want("claude-ai"):
         _export(con, "claude-ai", ex["claudeai"], S.parse_claudeai_conversations, force)
         for d in ex["duet"]:

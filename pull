@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# pull: make this host's index a copy of the main host's, page by page (sqlite3_rsync).
+#
+#   ./pull            copy from `git config tix.pull-from` (USER@HOST:PATH of the main tix.db)
+#
+# Readers here keep working during a pull: the replica changes in one transaction.
+# Never ingest into a pulled copy; the next pull overwrites it. sqlite3_rsync must
+# be on both hosts (./deploy links it into ~/.local/bin); `git config tix.pull-exe`
+# names it on the remote side if that isn't on the ssh PATH.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+from="$(git -C "$here" config --get tix.pull-from)" || {
+  echo "pull: set git config tix.pull-from to USER@HOST:/path/to/tix.db" >&2; exit 2; }
+exe="$(git -C "$here" config --get tix.pull-exe || echo .local/bin/sqlite3_rsync)"
+db="${TIX_DB:-$here/data/tix.db}"
+mkdir -p "$(dirname "$db")"
+d="$(dirname "$db")"
+[ -f "$d/CACHEDIR.TAG" ] || printf 'Signature: 8a477f597d28d172789f06886806bc55\n# regenerable copy of the main tix index (./pull)\n' > "$d/CACHEDIR.TAG"
+rsync_bin="$(command -v sqlite3_rsync || echo "$HOME/.local/bin/sqlite3_rsync")"
+"$rsync_bin" "$from" "$db" --exe "$exe" --ssh "ssh -o BatchMode=yes"
+date -u +%FT%TZ > "$d/last-pull"
