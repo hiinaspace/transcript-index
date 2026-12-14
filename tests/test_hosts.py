@@ -60,3 +60,13 @@ def test_host_from_rest(tmp_path, monkeypatch):
     monkeypatch.setattr(o2, "_file", down)
     assert o2.host(f"{home}/.claude/projects/a.jsonl") is None
     assert o2.failed
+
+
+def test_recorded_only_with_a_record(tmp_path, monkeypatch):
+    home = tmp_path / "home" / "me"
+    monkeypatch.setattr(hosts, "HOME", home)
+    o = hosts.Origins(str(_config(tmp_path, home)), tmp_path / "none")
+    answers = {"projects/a.jsonl": {"global": {"version": ["AAAAAAA:3"]}}, "projects/c.jsonl": None}
+    monkeypatch.setattr(o, "_file", lambda fid, rel: answers[rel])
+    assert o.recorded(f"{home}/.claude/projects/a.jsonl") == "one"
+    assert o.recorded(f"{home}/.claude/projects/c.jsonl") is None

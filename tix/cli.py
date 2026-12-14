@@ -74,7 +74,7 @@ LIVE_SOURCES = ("cc-jsonl", "codex-rollout", "agy-brain")
 
 
 def cmd_hosts(a):
-    """Set each live-log session's host from the Syncthing origin of its file."""
+    """Set each live-log (and agentsview-recovered) session's host from the Syncthing origin of its file."""
     from collections import Counter
 
     from .hosts import HOST, Origins
@@ -83,19 +83,20 @@ def cmd_hosts(a):
     o = Origins()
     if not o.base:
         raise SystemExit("tix hosts: no Syncthing config with an API key found")
+    srcs = (*LIVE_SOURCES, "agentsview")
     rows = con.execute(
-        f"SELECT sid, host, file FROM sessions WHERE file IS NOT NULL AND source IN"
-        f" ({','.join('?' * len(LIVE_SOURCES))})",
-        LIVE_SOURCES,
+        f"SELECT sid, host, file, source FROM sessions WHERE file IS NOT NULL AND source IN"
+        f" ({','.join('?' * len(srcs))})",
+        srcs,
     ).fetchall()
     moves: Counter = Counter()
-    for i, (sid, old, f) in enumerate(rows):
+    for i, (sid, old, f, src) in enumerate(rows):
         dev = o.device(f)
         if o.failed:
             raise SystemExit("tix hosts: Syncthing stopped answering; nothing more changed")
         if dev:
-            new = o.names.get(dev, f"syncthing:{dev}")
-        elif os.path.exists(f):
+            new = o.name(dev)
+        elif os.path.exists(f) and src != "agentsview":
             new = HOST  # here and unknown to Syncthing: made on this host
         else:
             # No record and no file (e.g. Codex's machine-local archive on another host):

@@ -190,6 +190,9 @@ def run(
             have = {r[0] for r in con.execute("SELECT sid FROM sessions")}
             c = Counter()
             for i, s in enumerate(S.parse_agentsview(p, have)):
+                # Its sessions' logs are gone, but Syncthing remembers who made them.
+                if s.file and (h := origins.recorded(s.file)):
+                    s.host = h
                 c[write(con, s)] += 1
                 if i % 200 == 199:
                     con.commit()

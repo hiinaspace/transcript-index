@@ -126,10 +126,18 @@ class Origins:
         self.cache[path] = dev
         return dev
 
+    def name(self, dev: str) -> str:
+        return self.names.get(dev, f"syncthing:{dev}")
+
+    def recorded(self, path: str) -> str | None:
+        """Host that created path if Syncthing has a record of it (even deleted), else None."""
+        dev = self.device(path)
+        return self.name(dev) if dev else None
+
     def host(self, path: str) -> str | None:
         """Host that created path; this host for a file Syncthing doesn't know; None when
         Syncthing can't be asked (the caller keeps whatever host it had)."""
         dev = self.device(path)
         if dev is None:
             return None if self.failed else HOST
-        return self.names.get(dev, f"syncthing:{dev}")
+        return self.name(dev)
