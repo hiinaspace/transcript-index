@@ -11,9 +11,9 @@ DEFAULT_DB = Path(os.environ.get("TIX_DB", Path.home() / "code/transcript-index/
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions(
   sid TEXT PRIMARY KEY,       -- '<service>:<native id>'
-  service TEXT NOT NULL,      -- claude-code | codex | claude-ai | duet | duet-session | chatgpt | chatgpt-group | aider | zed
-  vendor TEXT NOT NULL,       -- anthropic | openai | other
-  source TEXT NOT NULL,       -- cc-jsonl | codex-rollout | agentsview | claudeai-export | chatgpt-export
+  service TEXT NOT NULL,      -- claude-code | codex | antigravity | antigravity-cli | claude-ai | duet | duet-session | chatgpt | chatgpt-group | aider | zed
+  vendor TEXT NOT NULL,       -- anthropic | openai | google | other
+  source TEXT NOT NULL,       -- cc-jsonl | codex-rollout | agy-brain | agentsview | claudeai-export | chatgpt-export
   native_id TEXT,
   parent_sid TEXT,
   kind TEXT,                  -- interactive | subagent | exec | sdk | automated | web | channel | group

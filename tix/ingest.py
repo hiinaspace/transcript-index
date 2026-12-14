@@ -1,6 +1,6 @@
 """Idempotent ingest of all sources into the store.
 
-Live logs (Claude Code, Codex) are re-parsed only when a file's size/mtime
+Live logs (Claude Code, Codex, Antigravity) are re-parsed only when a file's size/mtime
 changes, and each re-parse replaces that session. Exports replace a
 conversation only if the new copy is at least as long (append-only).
 The agentsview archive runs last and only fills sessions no other source has.
@@ -47,6 +47,10 @@ def _parse_cc(p):
 
 def _parse_codex(p):
     return S.parse_codex(p)
+
+
+def _parse_agy(p):
+    return S.parse_antigravity(p)
 
 
 def _live(con, name, files, parser, source, workers, titles=None):
@@ -114,14 +118,17 @@ def run(
         con.execute("DELETE FROM files")
     elif respan:
         # Spans come from raw records: force a re-parse of the live logs only.
-        con.execute("DELETE FROM files WHERE source IN ('cc-jsonl', 'codex-rollout')")
-        only = only or {"claude-code", "codex"}
+        con.execute("DELETE FROM files WHERE source IN ('cc-jsonl', 'codex-rollout', 'agy-brain')")
+        only = only or {"claude-code", "codex", "antigravity"}
     ex = export_files() if only != {"quota"} else {}
     if want("claude-code"):
         _log(_live(con, "claude-code", S.claude_code_files(), _parse_cc, "cc-jsonl", workers))
     if want("codex"):
         titles = S.codex_titles()
         _log(_live(con, "codex", S.codex_files(), _parse_codex, "codex-rollout", workers, titles))
+    if want("antigravity"):
+        files = S.antigravity_files()
+        _log(_live(con, "antigravity", files, _parse_agy, "agy-brain", workers))
     if want("claude-ai"):
         _export(con, "claude-ai", ex["claudeai"], S.parse_claudeai_conversations, force)
         for d in ex["duet"]:

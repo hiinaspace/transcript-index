@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from .model import Msg, Session, Usage, typed
-from .spans import ClaudeSpans, CodexSpans
+from .spans import AgySpans, ClaudeSpans, CodexSpans
 from .wake import turn_kind
 
 HOME = Path.home()
@@ -448,6 +448,264 @@ def _codex_usage(key, ts, model, effort, u) -> Usage:
         output=u.get("output_tokens") or 0,
         reasoning=u.get("reasoning_output_tokens") or 0,
     )
+
+
+# ---------------------------------------------------------------- Antigravity
+#
+# Antigravity (the 2.0 app in ~/.gemini/antigravity and the agy CLI in
+# ~/.gemini/antigravity-cli) writes one plaintext step log per conversation:
+#   brain/<uuid>/.system_generated/logs/transcript_full.jsonl
+# one JSON object per step: step_index, source (USER_EXPLICIT|MODEL|SYSTEM),
+# type (USER_INPUT|PLANNER_RESPONSE|GENERIC|SYSTEM_MESSAGE|CHECKPOINT), status,
+# created_at (UTC, whole seconds), content, and on PLANNER_RESPONSE: model,
+# thinking, tool_calls [{name, args}], input_tokens (uncached), cache_read_tokens,
+# output_tokens. A tool's output is a GENERIC step after the planner step that
+# called it, one per call in call order; no call ids. chunks/ beside it is a
+# byte-split copy of the same file. conversations/<uuid>.db holds the same steps
+# as encrypted protobuf (agentsview decodes it; we don't need to).
+# conversation_summaries.db (sqlite, beside brain/) has titles, workspaces and
+# parent_conversation_id for subagents.
+
+AGY_ROOTS = (HOME / ".gemini/antigravity", HOME / ".gemini/antigravity-cli")
+AGY_REQ_RE = re.compile(r"<USER_REQUEST>\n?(.*?)\n?</USER_REQUEST>", re.S)
+AGY_TIMING_RE = re.compile(r"(?:Created|Completed) At: (\S+)\n?")
+AGY_MSG_RE = re.compile(r"\[Message\] timestamp=\S+ sender=(\S+)")
+AGY_SYS_RE = re.compile(r"\n<SYSTEM_MESSAGE>\n(.*)</SYSTEM_MESSAGE>", re.S)
+AGY_EFFORT_RE = re.compile(r"-(minimal|low|medium|high|xhigh|max)$")
+AGY_ANSWER_RE = re.compile(r"^A\d+: (.*)$", re.M)
+# agy -p injects this as a user step when a headless turn calls no tool
+# (agentsview #3666).
+AGY_NUDGE = "You did not call any tools"
+
+
+def antigravity_files() -> list[str]:
+    out = []
+    for root in AGY_ROOTS:
+        for d in glob.glob(f"{root}/brain/*/.system_generated/logs"):
+            for name in ("transcript_full.jsonl", "transcript.jsonl"):
+                if os.path.exists(f"{d}/{name}"):
+                    out.append(f"{d}/{name}")
+                    break
+    return out
+
+
+_agy_meta_cache: dict[str, dict] | None = None
+_agy_hist_cache: tuple[set[str], list[tuple[str, float]]] | None = None
+
+
+def antigravity_meta() -> dict[str, dict]:
+    """conversation id -> summary row, from every conversation_summaries.db (cached per process)."""
+    global _agy_meta_cache
+    if _agy_meta_cache is not None:
+        return _agy_meta_cache
+    out: dict[str, dict] = {}
+    for root in AGY_ROOTS:
+        p = root / "conversation_summaries.db"
+        if not p.exists():
+            continue
+        try:
+            con = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+            con.row_factory = sqlite3.Row
+            for r in con.execute(
+                "SELECT conversation_id, title, workspace_uris, parent_conversation_id,"
+                " agent_name, app_data_dir FROM conversation_summaries"
+            ):
+                d = dict(r)
+                prev = out.get(d["conversation_id"])
+                # The app's DB also lists CLI conversations; keep whichever row has more.
+                if prev is None or sum(map(bool, d.values())) > sum(map(bool, prev.values())):
+                    out[d["conversation_id"]] = d
+            con.close()
+        except sqlite3.Error:
+            continue
+    _agy_meta_cache = out
+    return out
+
+
+def antigravity_history() -> tuple[set[str], list[tuple[str, float]]]:
+    """Prompts S typed into the agy TUI: tagged conversation ids, and (text, epoch) for
+    untagged rows from older CLI builds."""
+    global _agy_hist_cache
+    if _agy_hist_cache is not None:
+        return _agy_hist_cache
+    ids: set[str] = set()
+    untagged: list[tuple[str, float]] = []
+    p = HOME / ".gemini/antigravity-cli/history.jsonl"
+    if p.exists():
+        for d in _records(str(p)):
+            if d.get("type") == "slash_command":
+                continue
+            if d.get("conversationId"):
+                ids.add(d["conversationId"])
+            elif isinstance(d.get("display"), str) and isinstance(d.get("timestamp"), int | float):
+                untagged.append((d["display"].strip(), d["timestamp"] / 1000))
+    _agy_hist_cache = (ids, untagged)
+    return _agy_hist_cache
+
+
+def _agy_request(content: str) -> str:
+    """The text inside <USER_REQUEST> (the harness appends metadata blocks after it)."""
+    reqs = AGY_REQ_RE.findall(content or "")
+    return "\n\n".join(r.strip() for r in reqs) if reqs else (content or "").strip()
+
+
+def agy_strip_timing(content: str) -> tuple[str, list[str]]:
+    """Drop the leading 'Created At: / Completed At:' lines of a tool step; return the
+    text and the timestamps they carried."""
+    stamps = []
+    while m := AGY_TIMING_RE.match(content):
+        stamps.append(m.group(1))
+        content = content[m.end() :]
+    return content, stamps
+
+
+def parse_antigravity(path: str) -> Session | None:
+    logs = os.path.dirname(path)
+    native = os.path.basename(os.path.dirname(os.path.dirname(logs)))
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(logs))))
+    cli = os.path.basename(root) == "antigravity-cli"
+    recs = sorted(
+        (d for d in _records(path) if d.get("type") or d.get("source")),
+        key=lambda d: d.get("step_index") or 0,
+    )
+    if not recs:
+        return None
+    meta = antigravity_meta().get(native) or {}
+    sid = f"antigravity:{native}"
+    parent = meta.get("parent_conversation_id") or None
+    if not parent and recs[0].get("type") == "SYSTEM_MESSAGE":
+        # A subagent's first step is the parent's brief, sent as a [Message] from it.
+        m = AGY_MSG_RE.search(recs[0].get("content") or "")
+        if m and "/" not in m.group(1):
+            parent = m.group(1)
+    first_req = next((d for d in recs if d.get("type") == "USER_INPUT"), None)
+    if parent:
+        kind = "subagent"
+    elif not cli:
+        kind = "interactive"
+    else:
+        ids, untagged = antigravity_history()
+        kind = "exec"
+        if native in ids:
+            kind = "interactive"
+        elif first_req is not None:
+            txt = _agy_request(first_req.get("content") or "")
+            ts = _iso(first_req.get("created_at"))
+            try:
+                t = dt.datetime.fromisoformat((ts or "").replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                t = None
+            if t is not None and any(h == txt and abs(ht - t) <= 60 for h, ht in untagged):
+                kind = "interactive"
+    cwd = None
+    try:
+        ws = json.loads(meta.get("workspace_uris") or "[]")
+        if ws and isinstance(ws[0], str) and ws[0].startswith("file://"):
+            cwd = ws[0][len("file://") :]
+    except ValueError:
+        pass
+    s = Session(
+        sid=sid,
+        service="antigravity-cli" if cli else "antigravity",
+        vendor="google",
+        source="agy-brain",
+        native_id=native,
+        kind=kind,
+        host=HOST,
+        cwd=cwd,
+        title=meta.get("title") or None,
+        parent_sid=f"antigravity:{parent}" if parent else None,
+        file=path,
+    )
+    sp = AgySpans(kind == "interactive")
+    model = effort = None
+    cur_kind = "subagent" if parent else "start"
+    turn_no = 0
+    pending: list[str] = []
+    for d in recs:
+        t = d.get("type")
+        ts = _iso(d.get("created_at"))
+        c = d.get("content")
+        content = c if isinstance(c, str) else ""
+        idx = d.get("step_index")
+        sp.feed(d, ts)
+        if t == "USER_INPUT":
+            txt = _agy_request(content)
+            nudge = txt.startswith(AGY_NUDGE)
+            owner = kind == "interactive" and not nudge and typed(txt)
+            s.add(Msg(ts, "user", "text", txt, owner=owner))
+            if not nudge:
+                cur_kind = "S message" if owner else cur_kind
+                turn_no += 1
+        elif t == "SYSTEM_MESSAGE":
+            bm = AGY_SYS_RE.search(content)
+            body = (bm.group(1) if bm else content).strip()
+            s.add(Msg(ts, "system", "text", body))
+            m = AGY_MSG_RE.search(body)
+            if m and parent and not s.title and m.group(1) == parent:
+                # A subagent has no summary title; use the start of its brief.
+                brief = body.split(" content=", 1)[-1]
+                s.title = " ".join(brief.split())[:80] or None
+            if m:
+                cur_kind = (
+                    "task notification" if "/task-" in m.group(1) else "agent/subagent message"
+                )
+                turn_no += 1
+        elif t in ("PLANNER_RESPONSE", "CHECKPOINT"):
+            if t == "PLANNER_RESPONSE":
+                model = d.get("model") or model
+                em = AGY_EFFORT_RE.search(model or "")
+                effort = em.group(1) if em else None
+            key = None
+            if any(d.get(k) for k in ("input_tokens", "cache_read_tokens", "output_tokens")):
+                key = f"{sid}:{idx}"
+                s.usage[key] = Usage(
+                    key=key,
+                    ts=ts,
+                    model=model,
+                    effort=effort,
+                    input=d.get("input_tokens") or 0,
+                    cache_read=d.get("cache_read_tokens") or 0,
+                    output=d.get("output_tokens") or 0,
+                    turn_kind="compaction" if t == "CHECKPOINT" else cur_kind,
+                    turn=turn_no,
+                )
+            if t == "CHECKPOINT":
+                s.add(Msg(ts, "system", "text", content, model, effort, False, key))
+                continue
+            if d.get("thinking"):
+                s.add(Msg(ts, "assistant", "thinking", d["thinking"], model, effort, False, key))
+            if content:
+                s.add(Msg(ts, "assistant", "text", content, model, effort, False, key))
+            pending = []
+            for c in d.get("tool_calls") or []:
+                if isinstance(c, dict) and c.get("name"):
+                    pending.append(c["name"])
+                    s.add(
+                        Msg(
+                            ts,
+                            "assistant",
+                            "tool_use",
+                            f"{c['name']} {_jdump(c.get('args'))}",
+                            model,
+                            effort,
+                            False,
+                            key,
+                        )
+                    )
+        else:  # GENERIC and future tool step types: a tool's output
+            name = pending.pop(0) if pending else None
+            txt, _ = agy_strip_timing(content)
+            if d.get("error") and d["error"] not in txt:
+                txt = f"{txt}\n{d['error']}".strip()
+            s.add(Msg(ts, "tool", "tool_result", txt))
+            if name == "ask_question" and not parent:
+                # S's picks (and typed notes) in the question widget.
+                ans = AGY_ANSWER_RE.findall(txt)
+                if ans:
+                    s.add(Msg(ts, "user", "text", "\n".join(ans), owner=kind == "interactive"))
+    s.spans = sp.finish()
+    return s
 
 
 # ---------------------------------------------------------------- claude.ai export

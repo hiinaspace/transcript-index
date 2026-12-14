@@ -1,6 +1,6 @@
 """tix — query S's transcript index.
 
-tix ingest [--only claude-code,codex,claude-ai,chatgpt,agentsview] [--force] [--respan]
+tix ingest [--only claude-code,codex,antigravity,claude-ai,chatgpt,agentsview] [--force] [--respan]
 tix usage  [--days 14 | --since DATE] [--until T] [--by project,model|session,loop,headless,hour,..]
            [--weekly] [--service S] [--model M] [--headless include|exclude|only]   ($, assumed prices)
 tix calibrate [--bar all|fable]     $ per 1% of weekly quota bar (needs `tix ingest --only quota`)

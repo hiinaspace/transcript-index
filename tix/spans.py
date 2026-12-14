@@ -16,6 +16,7 @@ Permission-prompt waits are not recorded by Claude Code; they sit inside the too
 
 from __future__ import annotations
 
+import datetime as dt
 import re
 
 from .model import Span
@@ -347,3 +348,115 @@ class CodexSpans:
         for w in waits:
             w.name = w.name or "other"
         return out + waits
+
+
+# ---------------------------------------------------------------- Antigravity
+
+AGY_TIMING = re.compile(r"(?:Created|Completed) At: (\S+)")
+AGY_SENDER = re.compile(r"\[Message\] timestamp=\S+ sender=(\S+)")
+AGY_TASK = re.compile(r"task id: (\S+)")
+AGY_CHILD = re.compile(r'"conversationId":\s*"([0-9a-f-]{36})"')
+AGY_FAILED = ("ERROR", "INVALID", "CANCELED")
+
+
+def _agy_iso(t: str) -> str | None:
+    try:
+        d = dt.datetime.fromisoformat(t.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if d.tzinfo is None:
+        return None
+    return d.astimezone(dt.UTC).isoformat(timespec="milliseconds")[:-6] + "Z"
+
+
+class AgySpans:
+    """Antigravity brain transcripts: one record per step, whole-second created_at.
+
+    A planner step's created_at is when its model call began; the call ends when the next
+    step begins. A turn-ending response (no tool calls) has no next step until S or a
+    notification arrives, so its end is estimated from output tokens (detail.est). Tool
+    steps carry their own local 'Created At / Completed At' lines, used when present.
+    A RUNNING tool step is a background task, closed by the SYSTEM_MESSAGE whose sender
+    is that task id."""
+
+    def __init__(self, interactive: bool):
+        self.interactive = interactive
+        self.recs: list[tuple[str, dict]] = []
+
+    def feed(self, d: dict, ts: str | None) -> None:
+        if ts:
+            self.recs.append((ts, d))
+
+    def finish(self) -> list[Span]:
+        if not self.recs:
+            return []
+        end = max(ts for ts, _ in self.recs)
+        out: list[Span] = []
+        pending: list[str] = []
+        bg: dict[str, Span] = {}
+        idle_from: str | None = None
+        model: str | None = None
+        for i, (ts, d) in enumerate(self.recs):
+            nxt = self.recs[i + 1][0] if i + 1 < len(self.recs) else None
+            t = d.get("type")
+            c = d.get("content")
+            content = c if isinstance(c, str) else ""
+            if t == "PLANNER_RESPONSE":
+                model = d.get("model") or model
+                calls = [
+                    c.get("name") or "?" for c in d.get("tool_calls") or [] if isinstance(c, dict)
+                ]
+                pending = calls
+                if calls and nxt:
+                    out.append(Span(ts, max(nxt, ts), "inference", model))
+                else:
+                    secs = 2 + (d.get("output_tokens") or 0) / 60
+                    est = _agy_add(ts, secs)
+                    t1 = min(est, nxt) if nxt else est
+                    out.append(Span(ts, max(t1, ts), "inference", model, None, {"est": True}))
+                    if not calls:
+                        idle_from = max(t1, ts)
+            elif t in ("USER_INPUT", "SYSTEM_MESSAGE"):
+                m = AGY_SENDER.search(content) if t == "SYSTEM_MESSAGE" else None
+                if m and m.group(1) in bg:
+                    sp = bg.pop(m.group(1))
+                    sp.t1 = max(ts, sp.t0)
+                    sp.detail = None
+                if t == "USER_INPUT":
+                    nm = "S message" if self.interactive else "agent/subagent message"
+                elif m:
+                    nm = "task notification" if "/task-" in m.group(1) else "agent/subagent message"
+                else:
+                    nm = "other"
+                if idle_from is not None:
+                    out.append(Span(idle_from, max(ts, idle_from), "wait", nm))
+                    idle_from = None
+            elif t == "CHECKPOINT":
+                continue
+            else:  # a tool's output
+                name = pending.pop(0) if pending else "?"
+                stamps = [s for s in map(_agy_iso, AGY_TIMING.findall(content[:200])) if s]
+                status = d.get("status")
+                if status == "RUNNING":
+                    tid = AGY_TASK.search(content)
+                    out.append(Span(ts, ts, "tool", name, None, {"bg": True}))
+                    if tid:
+                        sp = Span(ts, end, "background", name, None, {"open": True})
+                        bg[tid.group(1)] = sp
+                        out.append(sp)
+                    continue
+                t0 = stamps[0] if stamps else ts
+                t1 = stamps[1] if len(stamps) > 1 else (nxt or ts)
+                ref = None
+                if name == "invoke_subagent":
+                    c = AGY_CHILD.search(content)
+                    ref = f"antigravity:{c.group(1)}" if c else None
+                out.append(
+                    Span(t0, max(t1, t0), "tool", name, ref, _clean({"err": status in AGY_FAILED}))
+                )
+        return out
+
+
+def _agy_add(ts: str, secs: float) -> str:
+    d = dt.datetime.fromisoformat(ts.replace("Z", "+00:00")) + dt.timedelta(seconds=secs)
+    return d.isoformat(timespec="milliseconds")[:-6] + "Z"
