@@ -253,7 +253,7 @@ def cmd_export_status(a):
     if not a.no_ingest:
         from .ingest import run
 
-        run(db.connect(a.db), only={"claude-code", "quota"}, workers=a.workers, quick=True)
+        run(db.connect(a.db), only={"claude-code", "codex", "quota"}, workers=a.workers, quick=True)
     con = db.connect(a.db, readonly=True)
     print(json.dumps(report.export_status(con, a.days)))
 
