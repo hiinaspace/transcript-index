@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# backup: keep dated, compressed copies of the main index on another host.
+#
+#   ./backup            copy to `git config tix.backup-to` (HOST:DIR), keep the newest 7
+#
+# The index outlives the logs it was built from (harnesses delete old ones), so
+# the main copy is not regenerable. The copy is checked before older ones go.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+to="$(git -C "$here" config --get tix.backup-to)" || {
+  echo "backup: set git config tix.backup-to to HOST:/dir" >&2; exit 2; }
+host="${to%%:*}" dir="${to#*:}"
+db="${TIX_DB:-$here/data/tix.db}"
+tmp="$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/tix-backup.XXXXXX")"
+trap 'rm -rf "$tmp"' EXIT
+name="tix-$(date -u +%Y%m%dT%H%MZ).db"
+sqlite3 -readonly "$db" ".backup '$tmp/$name'"
+[ "$(sqlite3 -readonly "$tmp/$name" 'PRAGMA quick_check')" = ok ] || { echo "backup: copy failed quick_check" >&2; exit 1; }
+nice zstd -q -3 --rm "$tmp/$name"
+sum="$(sha256sum < "$tmp/$name.zst")"
+ssh="ssh -o BatchMode=yes"
+$ssh "$host" "install -d -m 700 '$dir'"
+rsync -t --chmod=F600 -e "$ssh" "$tmp/$name.zst" "$host:$dir/"
+[ "$($ssh "$host" "sha256sum < '$dir/$name.zst'")" = "$sum" ] || { echo "backup: checksum mismatch on $host" >&2; exit 1; }
+$ssh "$host" "cd '$dir' && ls -1 tix-2*Z.db.zst | sort -r | tail -n +8 | xargs -r rm --"
+echo "backup: $name.zst ($(stat -c %s "$tmp/$name.zst") bytes) on $host"
