@@ -1,0 +1,21 @@
+# gitleaks config for tix masking: defaults + age PQ rule + public-key allowlist (from claude-secret-redact).
+[extend]
+useDefault = true
+
+[[rules]]
+id = "age-secret-key-pq"
+description = "age post-quantum (ML-KEM-768 hybrid) identity; gitleaks 8.30 default age rule misses it"
+regex = '''AGE-SECRET-KEY-PQ-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{50,}'''
+keywords = ["age-secret-key-pq-1"]
+
+[[rules]]
+id = "der-private-key-b64"
+description = "Base64 DER private key without PEM armor (RSA PKCS#1/#8, EC SEC1/PKCS#8, Ed25519); the default private-key rule needs the BEGIN line. Seen 2026-12-09: KeePassXC KeeShare <PrivateKey> in keepassxc.ini"
+regex = '''(?:MII[A-Za-z0-9+/]{3}IBA(?:AKC|DANBgkqhkiG9w0BAQEFAASC)|MHcCAQEE|MIG[A-Za-z0-9+/]AgEAMBMGByqGSM49|MC4CAQAwBQYDK2VwBCIEI)[A-Za-z0-9+/]{20,}={0,2}'''
+keywords = ["mii", "mhccaqee", "mig", "mc4caqaw"]
+
+# Public keys and fingerprints are not secrets.
+[allowlist]
+description = "age and ssh public material"
+regexTarget = "secret"
+regexes = ['''^age1(pq1|tagpq1)?[02-9ac-hj-np-z]{20,}$''', '''^SHA256:[A-Za-z0-9+/]{43}$''']

@@ -130,6 +130,15 @@ def cmd_rehome(a):
     con.commit()
 
 
+def cmd_mask(a):
+    from .mask import store
+
+    counts, n = store(db.connect(a.db), dry_run=a.dry_run)
+    for rule, k in counts.most_common():
+        print(f"{k:7}  {rule}")
+    print(f"{n} rows {'would change' if a.dry_run else 'changed'}")
+
+
 def cmd_remap(a):
     from collections import Counter
 
@@ -699,6 +708,12 @@ def main(argv=None):
     s.add_argument("old")
     s.add_argument("new")
     s.set_defaults(f=cmd_rehome)
+
+    s = sub.add_parser(
+        "mask", help="mask key material in rows already stored (ingest masks new ones)"
+    )
+    s.add_argument("--dry-run", action="store_true", help="count matches, change nothing")
+    s.set_defaults(f=cmd_mask)
 
     s = sub.add_parser("usage", help="token usage grouped by project/model/...")
     s.add_argument("--days", type=int, default=14)

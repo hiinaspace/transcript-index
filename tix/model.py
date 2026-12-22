@@ -10,6 +10,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import mask
+
 # Home directories of other hosts that hold the same tree as this one, colon-separated
 # (e.g. TIX_HOME_ALIASES=/home/alice:/home/a). Paths under them count as this host's.
 HOME_ALIASES = tuple(
@@ -148,6 +150,11 @@ def write(con: sqlite3.Connection, s: Session, append_only: bool = False) -> str
     row = con.execute("SELECT n_msgs FROM sessions WHERE sid=?", (s.sid,)).fetchone()
     if row and append_only and (row[0] or 0) > len(s.msgs):
         return "kept"
+    if mask.enabled():
+        masked = mask.texts([m.text for m in s.msgs] + [s.title or ""])
+        for m, t in zip(s.msgs, masked, strict=False):
+            m.text = t
+        s.title = masked[-1] or None
     con.execute("DELETE FROM messages WHERE sid=?", (s.sid,))
     con.execute("DELETE FROM usage WHERE sid=?", (s.sid,))
     con.execute("DELETE FROM spans WHERE sid=?", (s.sid,))

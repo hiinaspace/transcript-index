@@ -90,6 +90,9 @@ ASKED = ("Your questions have been answered:", "User has answered your questions
 ASK_RE = re.compile(r'"((?:[^"\\]|\\.)*)"="((?:[^"\\]|\\.)*)"')
 
 INTERACTIVE_ENTRYPOINTS = {"cli", "claude-desktop", "claude-vscode", "claude-jetbrains", "remote"}
+# Entrypoints a headless `claude -p` child inherits from the session that ran it, so the entrypoint
+# proves nothing; what S types there is always stamped origin=human (true since at least 2.1.293).
+STAMPED_ENTRYPOINTS = {"claude-desktop"}
 
 
 def parse_claude_code(path: str) -> Session | None:
@@ -103,6 +106,7 @@ def parse_claude_code(path: str) -> Session | None:
     turn_no = 0
     sp = ClaudeSpans(is_sub)
     stamped_msgs: set[int] = set()
+    answers: set[int] = set()  # AskUserQuestion answers: S's, but their records carry no stamp
     for d in _records(path):
         t = d.get("type")
         if t == "api-request":
@@ -133,6 +137,8 @@ def parse_claude_code(path: str) -> Session | None:
                         owner=True,
                     )
                 )
+                if a["prompt"].strip():
+                    stamped_msgs.add(id(s.msgs[-1]))
             continue
         if t not in ("user", "assistant"):
             continue
@@ -265,19 +271,19 @@ def parse_claude_code(path: str) -> Session | None:
                         ans = [a for _q, a in ASK_RE.findall(c)]
                         if ans:
                             s.add(Msg(ts, "user", "text", "\n".join(ans), owner=True))
+                            answers.add(id(s.msgs[-1]))
             if stamped and s is not None:
                 stamped_msgs.update(id(m) for m in s.msgs[n_before:])
     if s is None:
         return None
-    if not is_sub and entry and not (entry & INTERACTIVE_ENTRYPOINTS):
+    if not is_sub and entry and not (entry & (INTERACTIVE_ENTRYPOINTS - STAMPED_ENTRYPOINTS)):
         if stamped_msgs:
-            s.kind = "remote-control"  # SDK entrypoint driven by S from another device
-            for m in s.msgs:
-                m.owner = m.owner and id(m) in stamped_msgs
+            if not entry & INTERACTIVE_ENTRYPOINTS:
+                s.kind = "remote-control"  # SDK entrypoint driven by S from another device
         else:
             s.kind = "sdk"  # claude -p / Agent SDK runs: the "user" is a program
-            for m in s.msgs:
-                m.owner = False
+        for m in s.msgs:
+            m.owner = m.owner and bool(stamped_msgs) and id(m) in stamped_msgs | answers
     s.title = title
     s.usage = usage
     s.spans = sp.finish()

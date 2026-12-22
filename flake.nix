@@ -20,7 +20,9 @@
           # The index, raw exports and plans.json live in the checkout's data/
           # (untracked, private); every path already defaults to $HOME, and
           # plans.json is the one read relative to the source tree.
+          # Ingest masks key material with gitleaks and refuses to write without it.
           makeWrapperArgs = [
+            "--prefix" "PATH" ":" "${pkgs.gitleaks}/bin"
             "--run"
             ''export TIX_PLANS="''${TIX_PLANS:-$HOME/code/transcript-index/data/plans.json}"''
           ];

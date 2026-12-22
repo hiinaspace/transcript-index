@@ -215,3 +215,52 @@ def test_claude_code_remote_control_keeps_stamped_owner(tmp_path):
     s2 = sources.parse_claude_code(str(p2))
     assert s2 is not None
     assert s2.kind == "sdk" and not any(m.owner for m in s2.msgs)
+
+
+def _desktop(sid, **kw):
+    return _line(
+        **{
+            "type": "user",
+            "sessionId": sid,
+            "cwd": f"{HOME}/notes",
+            "entrypoint": "claude-desktop",
+            "timestamp": "2026-12-01T00:00:00Z",
+            **kw,
+        }
+    )
+
+
+def test_headless_child_of_desktop_session_is_not_owner(tmp_path):
+    # `claude -p` run by a desktop session inherits its entrypoint; only the origin stamp differs.
+    p = tmp_path / "H1.jsonl"
+    p.write_text(_desktop("H1", message={"content": "Classify these posts"}))
+    s = sources.parse_claude_code(str(p))
+    assert s is not None
+    assert s.kind == "sdk" and not any(m.owner for m in s.msgs)
+
+
+def test_desktop_session_keeps_stamped_queued_and_answered(tmp_path):
+    asked = f'{sources.ASKED[0]} "Which?"="The first". You can now continue.'
+    lines = [
+        _desktop("D1", origin={"kind": "human"}, message={"content": "typed at the desk"}),
+        _line(
+            type="attachment",
+            timestamp="2026-12-01T00:00:01Z",
+            attachment={
+                "type": "queued_command",
+                "commandMode": "prompt",
+                "origin": {"kind": "human"},
+                "prompt": "typed mid-turn",
+            },
+        ),
+        _desktop("D1", message={"content": [{"type": "tool_result", "content": asked}]}),
+        _desktop("D1", message={"content": "injected by a program"}),
+    ]
+    p = tmp_path / "D1.jsonl"
+    p.write_text("\n".join(lines))
+    s = sources.parse_claude_code(str(p))
+    assert s is not None
+    assert s.kind == "interactive"
+    got = [m.text for m in s.msgs if m.owner]
+    assert got[:2] == ["typed at the desk", "typed mid-turn"]
+    assert "injected by a program" not in got and len(got) == 3
