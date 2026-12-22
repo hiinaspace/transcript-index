@@ -10,6 +10,20 @@ and bound. Bad input answers 400 with a fixed message; anything unexpected answe
   GET /api/rows?t0&t1&width[&v0&v1&s0&s1&lod&long&project&service&q&max_rows]
   GET /api/children?roots=SID,SID&t0&t1&width[&v0&v1&s0&s1&lod&long]
 
+Transcript text, for the search page at /search and `tix search --server`:
+
+  GET /api/coverage                     newest message per service, project names
+  GET /api/search?q[&mode&service&project&owner&tools&since&n]
+  GET /api/recent[?project&service&since&before&n]
+  GET /api/context?sid&seq[&before&after&tools&chars]
+  GET /api/session?sid[&start&limit&back&tools]
+  GET, POST /api/push                   see tix/sync.py
+
+Every text answer goes through tix/mask.py again; if that scan cannot run the answer is 503.
+With TIX_READ_TOKEN set, everything but /healthz and the login page needs it, as a bearer token or
+the cookie that /login sets. TIX_PUSH_TOKEN separately allows pushes. Without a read token, text is
+served only on a loopback --host.
+
 `lod` pins a level (coarse | medium | fine); otherwise the level follows seconds per pixel of
 t0..t1 over `width`. `s0&s1` is a time selection: rows get `sw` / `sa`, wall and agent seconds
 of activity inside it. Rooms come from `<vault>/desk/rooms/*.md` (see tix/rooms.py).
@@ -18,6 +32,8 @@ of activity inside it. Rooms come from `<vault>/desk/rooms/*.md` (see tix/rooms.
 from __future__ import annotations
 
 import gzip
+import hashlib
+import hmac
 import json
 import math
 import os
@@ -31,7 +47,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import db, query
+from . import db, find, mask, query, sync
 from . import rooms as roomsmod
 from .query import BadRequest
 
@@ -40,6 +56,8 @@ STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/search": ("search.html", "text/html; charset=utf-8"),
+    "/search.js": ("search.js", "text/javascript; charset=utf-8"),
 }
 T_MIN, T_MAX = 946684800.0, 4102444800.0  # 2000-01-01 .. 2100-01-01
 MAX_SPAN = 20 * 365 * 86400.0
@@ -172,11 +190,82 @@ def handle_api(con: sqlite3.Connection, path: str, qs: dict, rooms=None) -> dict
     raise BadRequest("unknown endpoint")
 
 
+# ---------------------------------------------------------------- transcript text
+
+
+def _text(qs, key, limit=300, required=False) -> str | None:
+    v = _one(qs, key, required)
+    if v is not None and (len(v) > limit or "\x00" in v):
+        raise BadRequest(f"bad {key}")
+    return v
+
+
+def _flag(qs, key, default: bool) -> bool:
+    v = _one(qs, key)
+    if v not in (None, "0", "1"):
+        raise BadRequest(f"bad {key}")
+    return default if v is None else v == "1"
+
+
+def _sid(qs) -> str:
+    v = _one(qs, "sid", required=True) or ""
+    if not SID_RE.match(v):
+        raise BadRequest("bad sid")
+    return v
+
+
+def handle_text(con: sqlite3.Connection, path: str, qs: dict) -> dict:
+    f = parse_filter({k: v for k, v in qs.items() if k in ("project", "service")})
+    when = {k: _text(qs, k, 40) for k in ("since", "before") if k in qs}
+    if path == "/api/coverage":
+        return find.coverage(con)
+    if path == "/api/search":
+        mode = _one(qs, "mode") or "any-word"
+        if mode not in find.MODES:
+            raise BadRequest("bad mode")
+        return find.search(
+            con,
+            _text(qs, "q", 1000, required=True) or "",
+            mode,
+            owner=_flag(qs, "owner", False),
+            tools=_flag(qs, "tools", True),
+            since=when.get("since"),
+            n=_num(qs, "n", 1, 100, 20, integer=True),
+            **f,
+        )
+    if path == "/api/recent":
+        return find.recent(con, n=_num(qs, "n", 1, 100, 20, integer=True), **f, **when)
+    if path == "/api/context":
+        return find.context(
+            con,
+            _sid(qs),
+            _num(qs, "seq", 0, 1e9, integer=True),
+            _num(qs, "before", 0, 100, 3, integer=True),
+            _num(qs, "after", 0, 100, 3, integer=True),
+            _flag(qs, "tools", True),
+            _num(qs, "chars", 1, 100_000, 1500, integer=True),
+        )
+    return find.page(
+        con,
+        _sid(qs),
+        _num(qs, "start", 0, 1e9, 0, integer=True),
+        _num(qs, "limit", 1, 200, 60, integer=True),
+        _flag(qs, "tools", True),
+        _flag(qs, "back", False),
+    )
+
+
+TEXT_PATHS = {f"/api/{x}" for x in ("coverage", "search", "recent", "context", "session")}
+
+
 # ---------------------------------------------------------------- http
 
 
 class App:
-    def __init__(self, db_path: str, vault=None):
+    def __init__(self, db_path: str, vault=None, read_token="", push_token="", text=False):
+        self.read_token, self.push_token = read_token, push_token
+        self.text = text or bool(read_token)
+        self.write_lock = threading.Lock()
         self.db_path = db_path
         self.vault = vault
         self.cache: OrderedDict = OrderedDict()
@@ -218,6 +307,43 @@ class App:
             while len(self.cache) > CACHE_MAX:
                 self.cache.popitem(last=False)
         return body
+
+    def text_api(self, path: str, qs: dict) -> bytes:
+        con = db.connect(self.db_path, readonly=True)
+        try:
+            out = handle_text(con, path, qs)
+        finally:
+            con.close()
+        if mask.enabled():
+            out = mask.tree(out)
+        return json.dumps(out, separators=(",", ":"), ensure_ascii=False).encode(errors="replace")
+
+    def cookie(self) -> str:
+        return hmac.new(self.read_token.encode(), b"tix login", hashlib.sha256).hexdigest()
+
+    def may_read(self, headers) -> bool:
+        if not self.read_token or _bearer(headers, self.read_token):
+            return True
+        jar = {}
+        for part in headers.get("Cookie", "").split(";"):
+            k, _, v = part.strip().partition("=")
+            jar[k] = v
+        return _same(jar.get(COOKIE, ""), self.cookie())
+
+    def may_push(self, headers) -> bool:
+        return bool(self.push_token) and _bearer(headers, self.push_token)
+
+
+COOKIE = "tix_login"
+
+
+def _same(a: str, b: str) -> bool:
+    return hmac.compare_digest(a.encode(errors="replace"), b.encode())
+
+
+def _bearer(headers, token: str) -> bool:
+    kind, _, given = headers.get("Authorization", "").partition(" ")
+    return kind == "Bearer" and _same(given.strip(), token)
 
 
 def host_name(value: str) -> str:
@@ -262,6 +388,8 @@ def make_handler(app: App, allowed: frozenset | None = None):
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-cache")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Frame-Options", "DENY")
             for k, v in (extra or {}).items():
                 self.send_header(k, v)
             self.end_headers()
@@ -273,8 +401,25 @@ def make_handler(app: App, allowed: frozenset | None = None):
         def do_GET(self):
             u = urlsplit(self.path)
             try:
+                if u.path == "/healthz":
+                    return self._send(200, b"ok", "text/plain")
                 if host_name(self.headers.get("Host", "")) not in allowed:
                     return self._json(403, {"error": "host not allowed"})
+                if u.path == "/api/push":
+                    if not app.may_push(self.headers):
+                        return self._json(401, {"error": "push token needed"})
+                    source = (parse_qs(u.query).get("source") or [""])[0]
+                    con = db.connect(app.db_path)
+                    try:
+                        return self._json(200, {"n": sync.position(con, source)})
+                    finally:
+                        con.close()
+                if not app.may_read(self.headers):
+                    if u.path.startswith("/api/") or u.path.endswith(".js"):
+                        return self._json(401, {"error": "token needed"})
+                    return self._send(
+                        401, (WEB / "login.html").read_bytes(), "text/html; charset=utf-8"
+                    )
                 if u.path in STATIC:
                     name, ctype = STATIC[u.path]
                     return self._send(200, (WEB / name).read_bytes(), ctype)
@@ -283,18 +428,67 @@ def make_handler(app: App, allowed: frozenset | None = None):
                         qs = parse_qs(u.query, keep_blank_values=False, max_num_fields=40)
                     except ValueError:
                         raise BadRequest("too many parameters") from None
+                    if u.path in TEXT_PATHS:
+                        if not app.text:
+                            return self._json(403, {"error": "text needs a read token"})
+                        return self._send(200, app.text_api(u.path, qs), "application/json")
                     body = app.api(u.path, qs)
                     return self._send(200, body, "application/json")
                 return self._json(404, {"error": "not found"})
             except BadRequest as e:
                 return self._json(400, {"error": str(e)})
+            except mask.MaskError as e:
+                print(f"tix serve: {e}", file=sys.stderr, flush=True)
+                return self._json(503, {"error": "secret scan unavailable, nothing sent"})
             except Exception:
                 traceback.print_exc(file=sys.stderr)  # details stay on the server
                 return self._json(500, {"error": "internal error"})
 
+        def _body(self, limit: int) -> bytes | None:
+            """The request body, or None (connection closed) if its length is missing or too big."""
+            try:
+                n = int(self.headers.get("Content-Length", ""))
+            except ValueError:
+                n = -1
+            if not 0 <= n <= limit:
+                self.close_connection = True
+                return None
+            return self.rfile.read(n)
+
         def do_POST(self):
+            path = urlsplit(self.path).path
             if host_name(self.headers.get("Host", "")) not in allowed:
+                self.close_connection = True
                 return self._json(403, {"error": "host not allowed"})
+            if path == "/login" and app.read_token:
+                body = self._body(1000)
+                if body is None or not _same(body.decode(errors="replace").strip(), app.read_token):
+                    return self._json(401, {"error": "wrong token"})
+                attrs = "Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Strict"
+                cookie = {"Set-Cookie": f"{COOKIE}={app.cookie()}; {attrs}"}
+                return self._send(200, b"{}", "application/json", cookie)
+            if path == "/api/push":
+                if not app.may_push(self.headers):
+                    self.close_connection = True
+                    return self._json(401, {"error": "push token needed"})
+                body = self._body(sync.MAX_BODY)
+                if body is None:
+                    return self._json(413, {"error": "bad length"})
+                try:
+                    with app.write_lock:
+                        con = db.connect(app.db_path)
+                        try:
+                            return self._json(200, sync.apply(con, body))
+                        finally:
+                            con.close()
+                except sync.Conflict as e:
+                    return self._json(409, {"error": str(e)})
+                except sync.SyncError as e:
+                    return self._json(400, {"error": str(e)})
+                except Exception:
+                    traceback.print_exc(file=sys.stderr)
+                    return self._json(500, {"error": "internal error"})
+            self.close_connection = True
             self._json(405, {"error": "method not allowed"})
 
         do_PUT = do_DELETE = do_PATCH = do_POST
@@ -303,6 +497,12 @@ def make_handler(app: App, allowed: frozenset | None = None):
 
 
 def main(db_path, host="127.0.0.1", port=8765, allow_hosts=(), vault=None):
+    read, push = (os.environ.get(f"TIX_{k}_TOKEN", "").strip() for k in ("READ", "PUSH"))
+    if push:
+        db.connect(db_path).close()  # a new server starts with an empty store
+    app = App(
+        str(db_path), roomsmod.vault_path(vault), read, push, text=host in ("127.0.0.1", "::1")
+    )
     con = db.connect(db_path, readonly=True)
     if not query.have_states(con):
         print("warning: no states table in this store; run `tix states --rebuild`", file=sys.stderr)
@@ -313,9 +513,7 @@ def main(db_path, host="127.0.0.1", port=8765, allow_hosts=(), vault=None):
     con.close()
     srv = ThreadingHTTPServer(
         (host, port),
-        make_handler(
-            App(str(db_path), roomsmod.vault_path(vault)), allowed_hosts(host, allow_hosts)
-        ),
+        make_handler(app, allowed_hosts(host, allow_hosts)),
     )
     srv.daemon_threads = True
     print(f"tix serve: http://{host}:{srv.server_address[1]}/", file=sys.stderr, flush=True)

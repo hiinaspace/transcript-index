@@ -523,3 +523,16 @@ lane (inference slices named by model, tool slices by tool name, waits in cats `
 ## Licence
 
 Released into the public domain under the Unlicense; see `UNLICENSE`.
+
+## A server for other machines
+
+`tix serve` also has a search page at `/search` and a small JSON API. With tokens set it can run
+away from the logs, on a copy that the main index keeps up to date:
+
+    TIX_READ_TOKEN=... TIX_PUSH_TOKEN=... tix --db copy.db serve --host 0.0.0.0 --allow-host NAME
+    tix push --to https://NAME --token-file push-token     # on the main index, after each ingest
+    TIX_SERVER=https://NAME tix search "some words"         # anywhere; token in ~/.config/tix/token
+
+A push sends only sessions that changed since the server's last one, each push body is applied whole
+or not at all, and the server never parses logs. Text is masked with gitleaks when it is stored and
+again when it is served. `nix build .#image` builds a container image of the server.

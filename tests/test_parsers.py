@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from tix import db, sources
+from tix import db, find, sources
 from tix.model import Msg, Session, write
 
 
@@ -143,7 +143,7 @@ def test_search_modes(tmp_path, capsys):
     def sids(mode, where=(), args=()):
         return [
             d["r"]["sid"]
-            for d in cli.search_sessions(
+            for d in find.search_sessions(
                 con, "mech viewer toggle", mode, list(where), list(args), 2000
             )
         ]
@@ -154,13 +154,13 @@ def test_search_modes(tmp_path, capsys):
     assert sids("phrase") == ["x:phrase"]  # --exact is message-only: no title rows
     assert sids("any-word", ["m.owner = 1"]) == ["x:phrase"]
     assert sids("raw") == ["x:phrase", "x:all"] or set(sids("raw")) == {"x:phrase", "x:all"}
-    hit = cli.search_sessions(con, "mech viewer toggle", "phrase", [], [], 2000)[0]
+    hit = find.search_sessions(con, "mech viewer toggle", "phrase", [], [], 2000)[0]
     assert hit["r"]["seq"] == 1
     # titles: contiguous phrase only, `_` is literal, never a session already shown
-    assert [r["sid"] for r in cli.title_matches(con, "mech viewer toggle", [], [], set())] == [
+    assert [r["sid"] for r in find.title_matches(con, "mech viewer toggle", [], [], set())] == [
         "x:title"
     ]
-    assert cli.title_matches(con, "mech viewer toggle", [], [], {"x:title"}) == []
+    assert find.title_matches(con, "mech viewer toggle", [], [], {"x:title"}) == []
     con.close()
 
     dbp = str(tmp_path / "t.db")
@@ -174,7 +174,7 @@ def test_search_modes(tmp_path, capsys):
     assert "before" in out and ">> [1]" in out and "after" in out
     cli.main(["--db", dbp, "context", "x:phrase", "1", "--chars", "5", "--jsonl"])
     assert all(len(json.loads(x)["text"]) <= 5 for x in capsys.readouterr().out.splitlines())
-    assert cli._plain("a\x1b[2Jb\nc") == "a\\x1b[2Jb\nc"
+    assert find.plain("a\x1b[2Jb\nc") == "a\\x1b[2Jb\nc"
     import pytest
 
     with pytest.raises(SystemExit):

@@ -146,7 +146,7 @@ FTS_MAX_SESSIONS = 100000
 def fts_sessions(con: sqlite3.Connection, q: str, lo: float, hi: float) -> set:
     """Sessions in the window with a message containing every word of q (same FTS table and
     tokenizing as `tix search`), plus sessions whose title contains the phrase."""
-    from .cli import _match, _tokens
+    from .find import _match, _tokens
 
     if not _tokens(q):
         raise BadRequest("q needs at least one word")

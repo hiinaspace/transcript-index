@@ -31,6 +31,20 @@
           pythonImportsCheck = [ "tix.cli" ];
           meta.mainProgram = "tix";
         };
+        # The server alone, for a cluster: nix build .#image, then load the tarball. Expects a
+        # writable /data, and TIX_READ_TOKEN / TIX_PUSH_TOKEN from a secret.
+        image = pkgs.dockerTools.buildLayeredImage {
+          name = "tix";
+          tag = self.shortRev or "dirty";
+          contents = [ tix ];
+          extraCommands = "mkdir -p tmp data && chmod 1777 tmp";
+          config = {
+            User = "10001:10001";
+            Env = [ "HOME=/tmp" "TIX_DB=/data/tix.db" "PYTHONUNBUFFERED=1" ];
+            Entrypoint = [ "/bin/tix" "serve" "--host" "0.0.0.0" "--port" "8765" ];
+            ExposedPorts."8765/tcp" = { };
+          };
+        };
         # Ships the index between hosts (./pull); deploy links it beside tix.
         sqlite-rsync = pkgs.sqlite-rsync;
         default = tix;

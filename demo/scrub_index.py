@@ -714,6 +714,8 @@ def main_scrub(a) -> None:
             dst.executemany("INSERT INTO usage VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", batch)
             batch = []
     dst.executemany("INSERT INTO usage VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", batch)
+    for t in ("changes", "meta", "peers"):  # sync bookkeeping, filled by triggers
+        dst.execute(f"DELETE FROM {t}")
     dst.commit()
     dst.execute("PRAGMA journal_mode=DELETE")
     dst.execute("VACUUM")

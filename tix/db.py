@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 import sqlite3
 from pathlib import Path
 
@@ -96,6 +97,25 @@ CREATE TABLE IF NOT EXISTS files(
 CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
   text, content='messages', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
 );
+-- For tix/sync.py. changes: a session gets a new, higher n whenever its row changes.
+-- peers: on a server, the highest n applied from each source index.
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS peers(source TEXT PRIMARY KEY, n INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS changes(n INTEGER PRIMARY KEY AUTOINCREMENT, sid TEXT UNIQUE NOT NULL);
+CREATE TRIGGER IF NOT EXISTS sessions_ai AFTER INSERT ON sessions BEGIN
+  DELETE FROM changes WHERE sid = new.sid;
+  INSERT INTO changes(sid) VALUES (new.sid);
+END;
+CREATE TRIGGER IF NOT EXISTS sessions_ad AFTER DELETE ON sessions BEGIN
+  DELETE FROM changes WHERE sid = old.sid;
+  INSERT INTO changes(sid) VALUES (old.sid);
+END;
+CREATE TRIGGER IF NOT EXISTS sessions_au AFTER UPDATE ON sessions
+WHEN (new.project, new.map_how, new.host, new.title, new.kind, new.file)
+  IS NOT (old.project, old.map_how, old.host, old.title, old.kind, old.file) BEGIN
+  DELETE FROM changes WHERE sid = new.sid;
+  INSERT INTO changes(sid) VALUES (new.sid);
+END;
 CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
   INSERT INTO fts(rowid, text) VALUES (new.id, new.text);
 END;
@@ -119,8 +139,19 @@ def connect(path: Path | str = DEFAULT_DB, readonly: bool = False) -> sqlite3.Co
         for c, t in (("turn_kind", "TEXT"), ("turn", "INTEGER")):
             if c not in cols:
                 con.execute(f"ALTER TABLE usage ADD COLUMN {c} {t}")
+        if con.execute("SELECT 1 FROM meta WHERE key='source_id'").fetchone() is None:
+            # First open with change tracking: everything already stored counts as changed.
+            with con:
+                con.execute("INSERT INTO meta VALUES ('source_id', ?)", (secrets.token_hex(8),))
+                con.execute("INSERT OR IGNORE INTO changes(sid) SELECT sid FROM sessions")
     con.row_factory = sqlite3.Row
     return con
+
+
+def touch(con: sqlite3.Connection, sid: str) -> None:
+    """Mark a session changed when only its messages were edited."""
+    con.execute("DELETE FROM changes WHERE sid=?", (sid,))
+    con.execute("INSERT INTO changes(sid) VALUES (?)", (sid,))
 
 
 def drop_session(con: sqlite3.Connection, sid: str) -> None:

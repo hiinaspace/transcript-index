@@ -5,7 +5,8 @@ tix usage  [--days 14 | --since DATE] [--until T] [--by project,model|session,lo
            [--weekly] [--service S] [--model M] [--headless include|exclude|only]   ($, assumed prices)
 tix calibrate [--bar all|fable]     $ per 1% of weekly quota bar (needs `tix ingest --only quota`)
 tix wakes [SESSION] [--days 7] [--min-cost 5] [--calls]   $ by turn starter, ctx size
-tix search PHRASE [--service S] [--owner] [--no-tools] [--since DATE] [-n 20]
+tix search PHRASE [--service S] [--owner] [--no-tools] [--since DATE] [-n 20] [--server URL]
+tix push --to URL                  send changed sessions to a tix server
 tix words  [--since DATE] [--project P] [--service S] [--jsonl]
 tix util [--days 7 | --since T] [--until T] [--project P] [--session SID] [--by thread|session|project]
          [--min-wall MIN] [--long-wait MIN] [--json]     wall-time split per thread (needs spans)
@@ -21,12 +22,12 @@ import argparse
 import datetime as dt
 import json
 import os
-import re
-import sqlite3
 import sys
 from collections import defaultdict
 
-from . import db, pricing, report
+from . import db, find, pricing, report
+from .find import plain
+from .query import BadRequest
 
 SERVICES_NO_TOKENS = "claude-ai, duet, chatgpt (exports carry no token counts)"
 
@@ -333,156 +334,26 @@ def cmd_wakes(a):
     report.wakes(con, _since(a), a.until, a.session, a.min_cost, a.calls)
 
 
-_STOP = frozenset(
-    [
-        "a",
-        "an",
-        "the",
-        "and",
-        "or",
-        "but",
-        "if",
-        "of",
-        "in",
-        "on",
-        "at",
-        "to",
-        "for",
-        "from",
-        "by",
-        "with",
-        "about",
-        "as",
-        "is",
-        "are",
-        "was",
-        "were",
-        "be",
-        "been",
-        "it",
-        "its",
-        "this",
-        "that",
-        "i",
-        "you",
-        "we",
-        "they",
-        "my",
-        "your",
-        "our",
-        "there",
-        "here",
-        "some",
-        "so",
-        "not",
-        "do",
-        "does",
-        "did",
-        "have",
-        "has",
-        "had",
-        "will",
-        "would",
-        "can",
-        "could",
-        "should",
-        "think",
-        "also",
-        "just",
-        "like",
-        "which",
-        "what",
-        "when",
-        "where",
-        "who",
-        "how",
-        "than",
-        "then",
-        "other",
-        "another",
-        "earlier",
-        "previous",
-        "thread",
-        "session",
-    ]
-)
-MODES = ("any-word", "all-words", "phrase", "raw")
+def _remote(a, path: str, params: dict) -> dict:
+    from urllib.parse import urlencode
+
+    from .sync import SyncError, call, read_token
+
+    q = {k: int(v) if isinstance(v, bool) else v for k, v in params.items() if v is not None}
+    try:
+        return call(f"{a.server.rstrip('/')}/api/{path}?{urlencode(q)}", read_token(), timeout=60)
+    except SyncError as e:
+        sys.exit(f"tix: {e}")
 
 
-def _tokens(q: str) -> list[str]:
-    return list(dict.fromkeys(re.findall(r"\w+", q.lower())))
-
-
-def _match(q: str, mode: str) -> str:
-    """FTS5 MATCH string for a mode.
-
-    Default is any-word, bm25 order. A backtest on 115 real queries (org reports/agent-retrieval)
-    found the right session in the top 10 for 29% with phrase-only and 83% with any-word; a tiered
-    phrase > all-words > any-word ladder tied at 10 and lost at 1 (38% vs 43%).
-    """
-    if mode == "raw":
-        return q
-    toks = _tokens(q)
-    quoted = lambda ts: ['"' + t + '"' for t in ts]  # noqa: E731
-    if mode == "phrase" or not toks:
-        return '"' + q.replace('"', '""') + '"'
-    if mode == "all-words":
-        return " ".join(quoted(toks))
-    return " OR ".join(quoted([t for t in toks if t not in _STOP] or toks))
-
-
-def search_sessions(con, q: str, mode: str, where: list[str], args: list, scan: int) -> list[dict]:
-    """Best message per session in bm25 order. Each hit carries `seq` so `tix context` can open it."""
-    per: dict[str, dict] = {}
-    sql = (
-        "SELECT m.sid, m.seq, s.service, s.title, s.project, m.ts, m.role, m.kind, m.owner,"
-        " snippet(fts, 0, '«', '»', '…', 14) AS snip"
-        " FROM fts JOIN messages m ON m.id = fts.rowid JOIN sessions s ON s.sid = m.sid"
-        f" WHERE {' AND '.join(['fts MATCH ?', *where])} ORDER BY rank LIMIT ?"
-    )
-    for r in con.execute(sql, [_match(q, mode), *args, scan]):
-        d = per.get(r["sid"])
-        if d is None:
-            per[r["sid"]] = {"r": r, "hits": 1, "match": mode}
-        else:
-            d["hits"] += 1
-    return list(per.values())
-
-
-def title_matches(con, q: str, swhere: list[str], sargs: list, skip: set, n: int = 3) -> list:
-    """Sessions whose title contains the query as a contiguous phrase. Titles are not in the FTS
-    table; these are listed after the ranked hits and never displace one."""
-    phrase = " ".join(q.lower().split())
-    if not re.search(r"\w", phrase):
-        return []
-    esc = phrase.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    rows = con.execute(
-        "SELECT s.sid, s.service, s.title, s.project, s.started FROM sessions s"
-        f" WHERE {' AND '.join(["lower(s.title) LIKE ? ESCAPE '\\'", *swhere])}"
-        " ORDER BY s.started DESC LIMIT ?",
-        [f"%{esc}%", *sargs, n + len(skip)],
-    )
-    return [r for r in rows if r["sid"] not in skip][:n]
-
-
-def _recent(con, a):
+def _recent(a):
     """`tix search --project P --recent`: that project's newest sessions, no text needed.
     Resolves "the other thread" pointers, which carry no topic words."""
-    where, args = (
-        ["s.project = ?", "coalesce(s.kind, '') NOT IN ('subagent', 'exec', 'sdk', 'automated')"],
-        [a.project],
-    )
-    if a.service:
-        where.append("s.service IN (" + ",".join(["?"] * len(a.service.split(","))) + ")")
-        args += a.service.split(",")
-    if a.since:
-        where.append("s.started >= ?")
-        args.append(a.since)
-    rows = con.execute(
-        f"SELECT sid, service, title, started, ended, n_msgs FROM sessions s WHERE {' AND '.join(where)}"
-        " ORDER BY started DESC LIMIT ?",
-        [*args, a.n],
-    ).fetchall()
+    p = {"project": a.project, "service": a.service, "since": a.since, "n": a.n}
+    if a.server:
+        rows = _remote(a, "recent", p)["sessions"]
+    else:
+        rows = find.recent(db.connect(a.db, readonly=True), **p)["sessions"]
     for r in rows:
         if a.jsonl:
             print(json.dumps(dict(r), ensure_ascii=False))
@@ -494,7 +365,6 @@ def _recent(con, a):
 
 
 def cmd_search(a):
-    con = db.connect(a.db, readonly=True)
     if a.recent:
         if not a.project:
             sys.exit("search: --recent needs --project")
@@ -502,58 +372,46 @@ def cmd_search(a):
                               ("--exact", a.exact), ("--all", a.all), ("--raw", a.raw)) if v]  # fmt: skip
         if bad:
             sys.exit(f"search: --recent lists sessions and does not take {', '.join(bad)}")
-        return _recent(con, a)
+        return _recent(a)
     if not a.phrase:
         sys.exit("search: give a phrase, or --project P --recent")
     if sum(map(bool, (a.raw, a.exact, a.all))) > 1:
         sys.exit("search: pick one of --exact, --all, --raw")
-    swhere, sargs, where, args = [], [], [], []
-    if a.service:
-        swhere.append("s.service IN (" + ",".join(["?"] * len(a.service.split(","))) + ")")
-        sargs += a.service.split(",")
-    if a.project:
-        swhere.append("s.project = ?")
-        sargs.append(a.project)
-    if a.owner:
-        where.append("m.owner = 1")
-    if a.no_tools:
-        where.append("m.kind IN ('text', 'thinking', 'notice')")
-    if a.since:
-        where.append("m.ts >= ?")
-        args.append(a.since)
     mode = "raw" if a.raw else "phrase" if a.exact else "all-words" if a.all else "any-word"
-    try:
-        found = search_sessions(con, a.phrase, mode, swhere + where, sargs + args, a.scan)
-    except sqlite3.OperationalError as e:
-        sys.exit(f"search: {e} (use --raw for FTS5 syntax)")
-    shown = found[: a.n]
-    # title matches only when no message-level filter is active: a title says nothing about them
-    titles = (
-        title_matches(con, a.phrase, swhere, sargs, {d["r"]["sid"] for d in shown})
-        if mode in ("any-word", "all-words") and not where
-        else []
-    )
+    p = {
+        "q": a.phrase,
+        "mode": mode,
+        "service": a.service,
+        "project": a.project,
+        "owner": a.owner,
+        "tools": not a.no_tools,
+        "since": a.since,
+        "n": a.n,
+    }
+    if a.server:
+        res = _remote(a, "search", p)
+    else:
+        try:
+            res = find.search(db.connect(a.db, readonly=True), scan=a.scan, **p)
+        except BadRequest as e:
+            sys.exit(f"{e} (use --raw for FTS5 syntax)")
+    shown, titles = res["hits"], res["titles"]
     if a.jsonl:
         for d in shown:
-            print(
-                json.dumps(
-                    {**dict(d["r"]), "hits": d["hits"], "match": d["match"]}, ensure_ascii=False
-                )
-            )
+            print(json.dumps(d, ensure_ascii=False))
         for r in titles:
-            print(json.dumps({**dict(r), "match": "title"}, ensure_ascii=False))
+            print(json.dumps({**r, "match": "title"}, ensure_ascii=False))
         return
     print(
-        f"{len(found)} sessions match {a.phrase!r} ({mode}, bm25 order); showing {len(shown)}, best hit each."
+        f"{res['total']} sessions match {a.phrase!r} ({mode}, bm25 order); showing {len(shown)}, best hit each."
         " Open one with: tix context SID SEQ\n"
     )
-    for d in shown:
-        r = d["r"]
+    for r in shown:
         who = "S" if r["owner"] else r["role"]
         title = (r["title"] or "").replace("\n", " ")[:70]
         print(f"{(r['ts'] or '')[:10]}  {r['service']:<13} {r['project'] or '-':<22} {title}")
-        print(f"    {r['sid']} {r['seq']}  [{who}/{r['kind']}, {d['hits']} hit(s)]")
-        print("    " + _plain(" ".join((r["snip"] or "").split()))[:400])
+        print(f"    {r['sid']} {r['seq']}  [{who}/{r['kind']}, {r['hits']} hit(s)]")
+        print("    " + plain(" ".join((r["snip"] or "").split()))[:400])
         print()
     if titles:
         print("title contains the phrase (not ranked above):")
@@ -564,48 +422,50 @@ def cmd_search(a):
             )
 
 
-def _plain(text: str) -> str:
-    """Terminal-safe: control characters (other than newline and tab) shown as \\xNN."""
-    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f\x9b]", lambda m: f"\\x{ord(m.group()):02x}", text or "")
-
-
 def cmd_context(a):
     """The exchange around one message: what a search hit points at."""
-    con = db.connect(a.db, readonly=True)
-    s = con.execute(
-        "SELECT sid, service, title, project, started FROM sessions WHERE sid = ?", (a.sid,)
-    ).fetchone()
-    if s is None:
-        sys.exit(f"context: no session {a.sid!r}")
-    where, args = ["sid = ?", "seq BETWEEN ? AND ?"], [a.sid, a.seq - a.before, a.seq + a.after]
-    if a.no_tools:
-        where.append("(kind IN ('text', 'thinking', 'notice') OR seq = ?)")
-        args.append(a.seq)
-    rows = [
-        dict(r)
-        for r in con.execute(
-            f"SELECT seq, ts, role, kind, owner, text FROM messages WHERE {' AND '.join(where)} ORDER BY seq",
-            args,
-        )
-    ]
-    if not any(r["seq"] == a.seq for r in rows):
-        sys.exit(f"context: session {a.sid!r} has no message {a.seq}")
-    for r in rows:
-        text = r["text"] or ""
-        r["more_chars"] = max(0, len(text) - a.chars)
-        r["text"] = text[: a.chars]
+    p = {
+        "sid": a.sid,
+        "seq": a.seq,
+        "before": a.before,
+        "after": a.after,
+        "tools": not a.no_tools,
+        "chars": a.chars,
+    }
+    if a.server:
+        res = _remote(a, "context", p)
+    else:
+        try:
+            res = find.context(db.connect(a.db, readonly=True), **p)
+        except BadRequest as e:
+            sys.exit(f"context: {e}")
+    s, rows = res["session"], res["messages"]
     if a.jsonl:
         for r in rows:
             print(json.dumps({"sid": a.sid, **r}, ensure_ascii=False))
         return
     print(
-        f"{s['sid']}  {s['service']}  {s['project'] or '-'}  {(s['started'] or '')[:16]}  {_plain(s['title'] or '')[:80]!r}\n"
+        f"{s['sid']}  {s['service']}  {s['project'] or '-'}  {(s['started'] or '')[:16]}  {plain(s['title'] or '')[:80]!r}\n"
     )
     for r in rows:
         who = "S" if r["owner"] else r["role"]
-        cut = _plain(r["text"]) + (f" …[{r['more_chars']} more chars]" if r["more_chars"] else "")
+        cut = plain(r["text"]) + (f" …[{r['more_chars']} more chars]" if r["more_chars"] else "")
         mark = ">>" if r["seq"] == a.seq else "  "
         print(f"{mark} [{r['seq']}] {(r['ts'] or '')[:16]} {who}/{r['kind']}\n{cut}\n")
+
+
+def cmd_push(a):
+    from .sync import Conflict, SyncError, push, read_token
+
+    con = db.connect(a.db)
+    try:
+        try:
+            n = push(con, a.to, read_token(a.token_file), log=print)
+        except Conflict:  # another push got there first; start from where it ended
+            n = push(con, a.to, read_token(a.token_file), log=print)
+    except SyncError as e:
+        sys.exit(f"push: {e}")
+    print(f"push: done, {n} sessions sent")
 
 
 def cmd_words(a):
@@ -765,6 +625,11 @@ def main(argv=None):
     s.add_argument("-n", type=int, default=20)
     s.add_argument("--scan", type=int, default=2000)
     s.add_argument("--jsonl", action="store_true")
+    s.add_argument(
+        "--server",
+        default=os.environ.get("TIX_SERVER"),
+        help="ask a tix server (default $TIX_SERVER) instead of the local index",
+    )
     s.set_defaults(f=cmd_search)
 
     s = sub.add_parser("context", help="messages around a search hit: tix context SID SEQ")
@@ -777,7 +642,19 @@ def main(argv=None):
     )
     s.add_argument("--no-tools", action="store_true", help="skip tool calls/results around the hit")
     s.add_argument("--jsonl", action="store_true")
+    s.add_argument(
+        "--server",
+        default=os.environ.get("TIX_SERVER"),
+        help="ask a tix server (default $TIX_SERVER) instead of the local index",
+    )
     s.set_defaults(f=cmd_context)
+
+    s = sub.add_parser("push", help="send changed sessions to a tix server's copy")
+    s.add_argument("--to", required=True, metavar="URL")
+    s.add_argument(
+        "--token-file", help="push token (default $TIX_TOKEN_FILE or ~/.config/tix/token)"
+    )
+    s.set_defaults(f=cmd_push)
 
     s = sub.add_parser("words", help="S's own typed messages")
     s.add_argument("--since")

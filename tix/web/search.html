@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>tix: search</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#14161b;--ink:#e6e8ee;--ink2:#a4abb9;--mute:#7d8597;--grid:#2a2e38;--panel:#1b1e25;--sel:#7aa7ff;--s:#ffc46b}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;display:grid;grid-template-rows:auto 1fr;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,sans-serif}
+header{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--grid)}
+input,select,button{background:var(--panel);color:var(--ink);border:1px solid var(--grid);border-radius:6px;padding:5px 10px;font:inherit}
+input:focus-visible,select:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid var(--sel);outline-offset:1px}
+#q{flex:1 1 320px;max-width:640px}
+#project{width:180px}
+label{color:var(--ink2);white-space:nowrap}
+a{color:var(--ink2)}
+main{display:grid;grid-template-columns:minmax(320px,440px) 1fr;min-height:0}
+#list,#read{overflow:auto;min-height:0}
+#list{border-right:1px solid var(--grid)}
+#note{padding:10px 16px;color:var(--mute)}
+.hit{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--grid);border-radius:0;background:none;padding:10px 16px;cursor:pointer}
+.hit:hover{background:var(--panel)}
+.hit[aria-current=true]{background:#232b3d}
+.hit .t{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hit .m,.msg .m{display:block;color:var(--mute);font-size:12px}
+.hit .x{display:block;color:var(--ink2);overflow-wrap:anywhere}
+mark{background:none;color:var(--s);font-weight:600}
+#read{padding:0 24px 40px}
+#title{position:sticky;top:0;background:var(--bg);padding:12px 0;border-bottom:1px solid var(--grid)}
+#title h1{font-size:16px;margin:0}
+#title .m{color:var(--mute);font-size:12px;overflow-wrap:anywhere}
+.msg{padding:12px 0 12px 14px;border-left:3px solid transparent;border-bottom:1px solid var(--grid);max-width:900px}
+.msg pre{margin:4px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}
+.msg.tool pre{font:12px/1.45 ui-monospace,monospace;color:var(--ink2);max-height:220px;overflow:auto}
+.msg.s{border-left-color:var(--s)}
+.msg.at{background:#232b3d}
+.more{margin:12px 0}
+@media (max-width:800px){main{grid-template-columns:1fr;grid-template-rows:40% 60%}#list{border-right:0;border-bottom:1px solid var(--grid)}}
+</style></head><body>
+<header><input id="q" type="search" placeholder="Search transcripts, or leave empty for recent sessions" autocomplete="off" autofocus>
+<input id="project" list="projects" placeholder="any project" autocomplete="off"><datalist id="projects"></datalist>
+<select id="service" aria-label="service"><option value="">any service</option></select>
+<label><input id="owner" type="checkbox"> only what I typed</label>
+<label><input id="tools" type="checkbox"> tool output</label>
+<a href="/">Activity</a></header>
+<main><section id="list" aria-label="results"></section><section id="read" aria-label="session"></section></main>
+<script src="search.js"></script>
+</body></html>

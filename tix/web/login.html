@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>tix</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#14161b;color:#e6e8ee;font:15px/1.5 system-ui,sans-serif}
+form{display:grid;gap:12px;width:min(320px,90vw)}
+input,button{font:inherit;padding:8px 10px;border-radius:6px;border:1px solid #2a2e38;background:#1b1e25;color:inherit}
+button{cursor:pointer;background:#232834}
+#err{color:#ff7a7a;min-height:1.5em}
+</style></head><body>
+<form id="f"><label for="t">Access token</label>
+<input id="t" type="password" autocomplete="current-password" required autofocus>
+<button>Open</button><div id="err" role="alert"></div></form>
+<script>
+document.getElementById("f").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const r = await fetch("/login", { method: "POST", body: document.getElementById("t").value });
+  if (r.ok) location.reload();
+  else document.getElementById("err").textContent = "That token is not right.";
+});
+</script></body></html>

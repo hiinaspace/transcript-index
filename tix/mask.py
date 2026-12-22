@@ -105,6 +105,26 @@ def _gitleaks(items: list[str], counts: Counter, scanner: Callable) -> list[str]
     return [pat.sub(sub, t) for t in items]
 
 
+def tree(node, scanner: Callable = scan):
+    """A JSON-like value with every string masked: the second check on text leaving a server."""
+    found: list[str] = []
+
+    def walk(x, out=None):
+        if isinstance(x, str):
+            if out is None:
+                found.append(x)
+                return x
+            return next(out)
+        if isinstance(x, dict):
+            return {k: walk(v, out) for k, v in x.items()}
+        if isinstance(x, list):
+            return [walk(v, out) for v in x]
+        return x
+
+    walk(node)
+    return walk(node, iter(texts(found, scanner=scanner)))
+
+
 def _halves(items: list[str], counts: Counter, scanner: Callable) -> list[str]:
     k = len(items) // 2
     return _gitleaks(items[:k], counts, scanner) + _gitleaks(items[k:], counts, scanner)
@@ -112,19 +132,23 @@ def _halves(items: list[str], counts: Counter, scanner: Callable) -> list[str]:
 
 def store(con: sqlite3.Connection, dry_run: bool = False) -> tuple[Counter, int]:
     """Mask every message and title already in the store. Returns (matches by rule, rows changed)."""
+    from .db import touch
+
     counts: Counter = Counter()
     changed = last = 0
     while True:
         rows, size = [], 0
-        for r in con.execute("SELECT id, text FROM messages WHERE id > ? ORDER BY id", (last,)):
-            rows.append((r[0], r[1] or ""))
+        for r in con.execute(
+            "SELECT id, text, sid FROM messages WHERE id > ? ORDER BY id", (last,)
+        ):
+            rows.append((r[0], r[1] or "", r[2]))
             size += len(rows[-1][1])
             if size > BATCH_CHARS:
                 break
         if not rows:
             break
         last = rows[-1][0]
-        for (i, old), new in zip(rows, texts([t for _, t in rows], counts), strict=True):
+        for (i, old, sid), new in zip(rows, texts([r[1] for r in rows], counts), strict=True):
             if old == new:
                 continue
             changed += 1
@@ -132,6 +156,7 @@ def store(con: sqlite3.Connection, dry_run: bool = False) -> tuple[Counter, int]
                 con.execute("INSERT INTO fts(fts, rowid, text) VALUES ('delete', ?, ?)", (i, old))
                 con.execute("UPDATE messages SET text=? WHERE id=?", (new, i))
                 con.execute("INSERT INTO fts(rowid, text) VALUES (?, ?)", (i, new))
+                touch(con, sid)
         con.commit()
     titles = con.execute("SELECT sid, title FROM sessions WHERE title IS NOT NULL").fetchall()
     for r, new in zip(titles, texts([t[1] for t in titles], counts), strict=True):
