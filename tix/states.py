@@ -22,6 +22,7 @@ import sys
 import time
 
 from . import util
+from .db import touch
 
 # Table and indexes also live in db.SCHEMA; repeated here so a store opened read-write by an
 # older version can be upgraded by `tix states --rebuild`.
@@ -64,7 +65,16 @@ def materialize(spans: list[util.TSpan], lo: float, hi: float) -> list[tuple]:
 
 def rebuild_session(con: sqlite3.Connection, sid: str) -> int:
     """Rewrite the states of one session from its spans. Returns the number of rows."""
+    get = "SELECT t0, t1, state, name, wlen FROM states WHERE sid=? ORDER BY rowid"
+    old = [tuple(r) for r in con.execute(get, (sid,))]
     con.execute("DELETE FROM states WHERE sid=?", (sid,))
+    n = _insert(con, sid)
+    if old != [tuple(r) for r in con.execute(get, (sid,))]:
+        touch(con, sid)  # so the next push carries it
+    return n
+
+
+def _insert(con: sqlite3.Connection, sid: str) -> int:
     m = con.execute("SELECT started, ended FROM sessions WHERE sid=?", (sid,)).fetchone()
     if m is None or not m[0] or not m[1]:
         return 0
@@ -103,7 +113,10 @@ def rebuild(con: sqlite3.Connection, days: int | None = None, log=None) -> tuple
         )
     ]
     if not days:
-        con.execute("DELETE FROM states")
+        gone = "SELECT DISTINCT sid FROM states WHERE sid NOT IN (SELECT sid FROM spans)"
+        for r in con.execute(gone).fetchall():
+            con.execute("DELETE FROM states WHERE sid=?", (r[0],))
+            touch(con, r[0])
     n_rows = 0
     for i, sid in enumerate(sids):
         n_rows += rebuild_session(con, sid)

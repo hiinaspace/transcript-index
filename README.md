@@ -534,5 +534,7 @@ away from the logs, on a copy that the main index keeps up to date:
     TIX_SERVER=https://NAME tix search "some words"         # anywhere; token in ~/.config/tix/token
 
 A push sends only sessions that changed since the server's last one, each push body is applied whole
-or not at all, and the server never parses logs. Text is masked with gitleaks when it is stored and
-again when it is served. `nix build .#image` builds a container image of the server.
+or not at all, and the server never parses logs. If the main index is restored from a backup, the next
+push notices and sends everything again; sessions only the server has are kept unless you add
+`--prune`, which is for a server with one source. Text is masked with gitleaks when it is stored and
+again, whole message by whole message, when it is served. `nix build .#image` builds a container image of the server.

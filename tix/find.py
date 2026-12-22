@@ -1,12 +1,14 @@
 """Text queries over the store as plain dicts, shared by the CLI and the server.
 
-A server masks these results again (tix/mask.py) before they leave it.
+A server passes `clean` (tix/mask.py), which sees each whole message before anything is cut from it:
+a clipped or highlighted key no longer looks like one.
 """
 
 from __future__ import annotations
 
 import re
 import sqlite3
+from collections.abc import Callable
 
 from .query import BadRequest
 
@@ -146,6 +148,24 @@ def title_matches(con, q: str, swhere: list[str], sargs: list, skip: set, n: int
     return [r for r in rows if r["sid"] not in skip][:n]
 
 
+def _excerpt(text: str, q: str, words: int = 14) -> str:
+    """A stand-in for FTS5 snippet() over text that differs from the indexed one."""
+    want = set(_tokens(q))
+    parts = text.split()
+    hit = [i for i, w in enumerate(parts) if want & set(_tokens(w))]
+    a = max(0, (hit[0] if hit else 0) - 4)
+    out = [f"«{w}»" if i in hit else w for i, w in enumerate(parts)][a : a + words]
+    return ("…" if a else "") + " ".join(out) + ("…" if a + words < len(parts) else "")
+
+
+def _clean_snippets(con, hits: list[dict], q: str, clean: Callable) -> None:
+    get = "SELECT text FROM messages WHERE sid = ? AND seq = ?"
+    old = [con.execute(get, (h["sid"], h["seq"])).fetchone()[0] or "" for h in hits]
+    for h, a, b in zip(hits, old, clean(old), strict=True):
+        if a != b:
+            h["snip"] = _excerpt(b, q)
+
+
 def _session_where(service=None, project=None) -> tuple[list[str], list]:
     where, args = [], []
     if service:
@@ -169,6 +189,7 @@ def search(
     since: str | None = None,
     n: int = 20,
     scan: int = 2000,
+    clean: Callable | None = None,
 ) -> dict:
     swhere, sargs = _session_where(service, project)
     where, args = [], []
@@ -184,6 +205,8 @@ def search(
     except sqlite3.OperationalError as e:
         raise BadRequest(f"search: {e}") from None
     shown = [{**dict(d["r"]), "hits": d["hits"], "match": d["match"]} for d in found[:n]]
+    if clean:
+        _clean_snippets(con, shown, q, clean)
     # A title says nothing about message-level filters, so skip titles when one is active.
     titles = (
         title_matches(con, q, swhere, sargs, {d["sid"] for d in shown})
@@ -219,15 +242,15 @@ def _meta(con, sid: str) -> dict:
     return dict(s)
 
 
-def _clip(rows, chars: int) -> list[dict]:
+def _clip(rows, chars: int, clean: Callable | None) -> list[dict]:
     out = []
-    for r in map(dict, rows):
-        text = r["text"] or ""
+    full = [r["text"] or "" for r in rows]
+    for r, text in zip(map(dict, rows), clean(full) if clean else full, strict=True):
         out.append({**r, "text": text[:chars], "more_chars": max(0, len(text) - chars)})
     return out
 
 
-def context(con, sid: str, seq: int, before=3, after=3, tools=True, chars=1500) -> dict:
+def context(con, sid: str, seq: int, before=3, after=3, tools=True, chars=1500, clean=None) -> dict:
     """The exchange around one message: what a search hit points at."""
     meta = _meta(con, sid)
     where, args = "sid = ? AND seq BETWEEN ? AND ?", [sid, seq - before, seq + after]
@@ -239,11 +262,11 @@ def context(con, sid: str, seq: int, before=3, after=3, tools=True, chars=1500) 
     ).fetchall()
     if not any(r["seq"] == seq for r in rows):
         raise BadRequest(f"session {sid!r} has no message {seq}")
-    return {"session": meta, "messages": _clip(rows, chars)}
+    return {"session": meta, "messages": _clip(rows, chars, clean)}
 
 
 def page(
-    con, sid: str, start: int = 0, limit: int = 60, tools=True, back=False, chars=20000
+    con, sid: str, start: int = 0, limit: int = 60, tools=True, back=False, chars=20000, clean=None
 ) -> dict:
     """Up to `limit` messages from seq `start` on (or, with back, the ones just before it)."""
     meta = _meta(con, sid)
@@ -259,7 +282,7 @@ def page(
     more = f"SELECT EXISTS(SELECT 1 FROM messages WHERE sid = ? AND seq {{}} ?{keep})"
     return {
         "session": meta,
-        "messages": _clip(rows, chars),
+        "messages": _clip(rows, chars, clean),
         "earlier": bool(con.execute(more.format("<"), (sid, lo)).fetchone()[0]),
         "later": bool(con.execute(more.format(">"), (sid, hi)).fetchone()[0]),
     }

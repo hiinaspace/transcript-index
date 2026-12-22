@@ -19,7 +19,7 @@ Transcript text, for the search page at /search and `tix search --server`:
   GET /api/session?sid[&start&limit&back&tools]
   GET, POST /api/push                   see tix/sync.py
 
-Every text answer goes through tix/mask.py again; if that scan cannot run the answer is 503.
+Every answer goes through tix/mask.py again; if that scan cannot run the answer is 503.
 With TIX_READ_TOKEN set, everything but /healthz and the login page needs it, as a bearer token or
 the cookie that /login sets. TIX_PUSH_TOKEN separately allows pushes. Without a read token, text is
 served only on a loopback --host.
@@ -41,6 +41,7 @@ import re
 import sqlite3
 import sys
 import threading
+import time
 import traceback
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -64,6 +65,8 @@ MAX_SPAN = 20 * 365 * 86400.0
 SERVICE_RE = re.compile(r"^[a-z0-9\-]{1,30}(,[a-z0-9\-]{1,30}){0,9}$")
 SID_RE = re.compile(r"^[A-Za-z0-9:_.\-]{1,200}$")
 CACHE_MAX = 64
+QUERY_SECONDS = 15.0
+MEMO_MAX = 50_000
 
 
 # ---------------------------------------------------------------- parameter validation
@@ -214,7 +217,7 @@ def _sid(qs) -> str:
     return v
 
 
-def handle_text(con: sqlite3.Connection, path: str, qs: dict) -> dict:
+def handle_text(con: sqlite3.Connection, path: str, qs: dict, clean=None) -> dict:
     f = parse_filter({k: v for k, v in qs.items() if k in ("project", "service")})
     when = {k: _text(qs, k, 40) for k in ("since", "before") if k in qs}
     if path == "/api/coverage":
@@ -231,6 +234,7 @@ def handle_text(con: sqlite3.Connection, path: str, qs: dict) -> dict:
             tools=_flag(qs, "tools", True),
             since=when.get("since"),
             n=_num(qs, "n", 1, 100, 20, integer=True),
+            clean=clean,
             **f,
         )
     if path == "/api/recent":
@@ -244,6 +248,7 @@ def handle_text(con: sqlite3.Connection, path: str, qs: dict) -> dict:
             _num(qs, "after", 0, 100, 3, integer=True),
             _flag(qs, "tools", True),
             _num(qs, "chars", 1, 100_000, 1500, integer=True),
+            clean,
         )
     return find.page(
         con,
@@ -252,6 +257,7 @@ def handle_text(con: sqlite3.Connection, path: str, qs: dict) -> dict:
         _num(qs, "limit", 1, 200, 60, integer=True),
         _flag(qs, "tools", True),
         _flag(qs, "back", False),
+        clean=clean,
     )
 
 
@@ -270,6 +276,7 @@ class App:
         self.vault = vault
         self.cache: OrderedDict = OrderedDict()
         self.lock = threading.Lock()
+        self.memo: dict[str, str] = {}
 
     def stamp(self):
         out = []
@@ -280,6 +287,32 @@ class App:
             except OSError:
                 out.append(None)
         return tuple(out)
+
+    def clean(self, items: list[str]) -> list[str]:
+        """mask.texts for the short strings of the activity view, which repeat on every zoom."""
+        with self.lock:
+            got = {t: self.memo[t] for t in items if t in self.memo}
+        new = [t for t in items if t not in got]
+        got.update(zip(new, mask.texts(new), strict=True))
+        with self.lock:
+            if len(self.memo) > MEMO_MAX:
+                self.memo.clear()
+            self.memo.update((t, got[t]) for t in new)
+        return [got[t] for t in items]
+
+    def read(self, fn):
+        """fn(con) on a read-only connection that gives up after QUERY_SECONDS."""
+        con = db.connect(self.db_path, readonly=True)
+        end = time.monotonic() + QUERY_SECONDS
+        con.set_progress_handler(lambda: time.monotonic() > end, 20_000)
+        try:
+            return fn(con)
+        except sqlite3.OperationalError, BadRequest:
+            if time.monotonic() > end:
+                raise BadRequest("this query takes too long; narrow it") from None
+            raise
+        finally:
+            con.close()
 
     def api(self, path: str, qs: dict) -> bytes:
         key = (
@@ -293,15 +326,16 @@ class App:
             if hit is not None:
                 self.cache.move_to_end(key)
                 return hit
-        con = db.connect(self.db_path, readonly=True)
-        try:
+
+        def run(con):
             if not query.have_states(con):
                 raise BadRequest("this store has no states table: run `tix states --rebuild`")
-            body = json.dumps(
-                handle_api(con, path, qs, roomsmod.load_rooms(self.vault)), separators=(",", ":")
-            ).encode()
-        finally:
-            con.close()
+            return handle_api(con, path, qs, roomsmod.load_rooms(self.vault))
+
+        out = self.read(run)
+        if mask.enabled():
+            out = mask.tree(out, self.clean)
+        body = json.dumps(out, separators=(",", ":")).encode()
         with self.lock:
             self.cache[key] = body
             while len(self.cache) > CACHE_MAX:
@@ -309,11 +343,8 @@ class App:
         return body
 
     def text_api(self, path: str, qs: dict) -> bytes:
-        con = db.connect(self.db_path, readonly=True)
-        try:
-            out = handle_text(con, path, qs)
-        finally:
-            con.close()
+        clean = mask.texts if mask.enabled() else None
+        out = self.read(lambda con: handle_text(con, path, qs, clean))
         if mask.enabled():
             out = mask.tree(out)
         return json.dumps(out, separators=(",", ":"), ensure_ascii=False).encode(errors="replace")
@@ -335,6 +366,11 @@ class App:
 
 
 COOKIE = "tix_login"
+CSP = (
+    "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline';"
+    " connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self';"
+    " frame-ancestors 'none'"
+)
 
 
 def _same(a: str, b: str) -> bool:
@@ -386,7 +422,11 @@ def make_handler(app: App, allowed: frozenset | None = None):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-cache")
+            api = self.path.startswith("/api/")
+            self.send_header("Cache-Control", "no-store" if api else "no-cache")
+            self.send_header("Content-Security-Policy", CSP)
+            if self.close_connection:
+                self.send_header("Connection", "close")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Frame-Options", "DENY")
@@ -399,6 +439,12 @@ def make_handler(app: App, allowed: frozenset | None = None):
             self._send(code, json.dumps(obj, separators=(",", ":")).encode(), "application/json")
 
         def do_GET(self):
+            # A body left unread would be taken for the next request on this connection.
+            if (
+                self.headers.get("Content-Length", "0") != "0"
+                or "Transfer-Encoding" in self.headers
+            ):
+                self.close_connection = True
             u = urlsplit(self.path)
             try:
                 if u.path == "/healthz":
@@ -411,7 +457,8 @@ def make_handler(app: App, allowed: frozenset | None = None):
                     source = (parse_qs(u.query).get("source") or [""])[0]
                     con = db.connect(app.db_path)
                     try:
-                        return self._json(200, {"n": sync.position(con, source)})
+                        n = sync.position(con, source)
+                        return self._json(200, {"n": n, "quota": sync.quota_digest(con)})
                     finally:
                         con.close()
                 if not app.may_read(self.headers):
@@ -498,6 +545,8 @@ def make_handler(app: App, allowed: frozenset | None = None):
 
 def main(db_path, host="127.0.0.1", port=8765, allow_hosts=(), vault=None):
     read, push = (os.environ.get(f"TIX_{k}_TOKEN", "").strip() for k in ("READ", "PUSH"))
+    if not read and (push or "TIX_READ_TOKEN" in os.environ):
+        sys.exit("tix serve: TIX_READ_TOKEN is empty, so anyone could read this store")
     if push:
         db.connect(db_path).close()  # a new server starts with an empty store
     app = App(

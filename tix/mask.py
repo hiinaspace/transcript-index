@@ -19,7 +19,13 @@ from pathlib import Path
 
 CONFIG = Path(__file__).with_name("gitleaks.toml")
 LEAK_EXIT = 7
-SEP = "\n\n"
+# Longer than the run of blanks any rule allows between a keyword and its value, so that one item's
+# last word cannot turn the start of the next into a match.
+SEP = "\n" * 12
+# Fields that hold identifiers and never free text; masking one would break the link it carries.
+PLAIN_KEYS = frozenset(
+    ["sid", "parent_sid", "id", "root", "parent", "ts", "service", "role", "kind"]
+)
 BATCH_CHARS = 4_000_000
 WITHHELD = "<redacted:unlocatable-secret: whole message withheld>"
 # gitleaks wants the END line, but stored tool output is truncated and often loses it. Matches a
@@ -105,24 +111,26 @@ def _gitleaks(items: list[str], counts: Counter, scanner: Callable) -> list[str]
     return [pat.sub(sub, t) for t in items]
 
 
-def tree(node, scanner: Callable = scan):
+def tree(node, clean: Callable[[list[str]], list[str]] | None = None):
     """A JSON-like value with every string masked: the second check on text leaving a server."""
-    found: list[str] = []
+    found: dict[str, str] = {}
 
-    def walk(x, out=None):
+    def walk(x, swap: bool):
         if isinstance(x, str):
-            if out is None:
-                found.append(x)
-                return x
-            return next(out)
+            return found[x] if swap else found.setdefault(x, x)
         if isinstance(x, dict):
-            return {k: walk(v, out) for k, v in x.items()}
-        if isinstance(x, list):
-            return [walk(v, out) for v in x]
+            return {
+                k: v if k in PLAIN_KEYS and isinstance(v, str) else walk(v, swap)
+                for k, v in x.items()
+            }
+        if isinstance(x, (list, tuple)):
+            return [walk(v, swap) for v in x]
         return x
 
-    walk(node)
-    return walk(node, iter(texts(found, scanner=scanner)))
+    walk(node, False)
+    keys = list(found)
+    found.update(zip(keys, (clean or texts)(keys), strict=True))
+    return walk(node, True)
 
 
 def _halves(items: list[str], counts: Counter, scanner: Callable) -> list[str]:

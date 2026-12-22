@@ -378,7 +378,7 @@ def cmd_search(a):
     if sum(map(bool, (a.raw, a.exact, a.all))) > 1:
         sys.exit("search: pick one of --exact, --all, --raw")
     mode = "raw" if a.raw else "phrase" if a.exact else "all-words" if a.all else "any-word"
-    p = {
+    p: dict = {
         "q": a.phrase,
         "mode": mode,
         "service": a.service,
@@ -460,9 +460,9 @@ def cmd_push(a):
     con = db.connect(a.db)
     try:
         try:
-            n = push(con, a.to, read_token(a.token_file), log=print)
+            n = push(con, a.to, read_token(a.token_file), print, a.prune)
         except Conflict:  # another push got there first; start from where it ended
-            n = push(con, a.to, read_token(a.token_file), log=print)
+            n = push(con, a.to, read_token(a.token_file), print, a.prune)
     except SyncError as e:
         sys.exit(f"push: {e}")
     print(f"push: done, {n} sessions sent")
@@ -653,6 +653,11 @@ def main(argv=None):
     s.add_argument("--to", required=True, metavar="URL")
     s.add_argument(
         "--token-file", help="push token (default $TIX_TOKEN_FILE or ~/.config/tix/token)"
+    )
+    s.add_argument(
+        "--prune",
+        action="store_true",
+        help="also drop the server's sessions that this index lacks (only if it is the one source)",
     )
     s.set_defaults(f=cmd_push)
 

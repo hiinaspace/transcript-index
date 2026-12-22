@@ -5,6 +5,10 @@ The server remembers the highest number applied from each source index, so a pus
 last one stopped, a retry is harmless, and a rebuilt source (new id) sends everything again. Rows
 are copied as they are; the server never parses logs.
 
+The sender also notes in `meta` the highest number it has offered each server. A server that is past
+that has seen a later state of this index than the index itself holds, so the index was restored from
+a backup: it takes a new id and sends everything again.
+
 Body: gzip JSON lines. First {"source", "from", "to"}, then one record per session, with null for
 one that was deleted. The server applies a body in one transaction or not at all.
 """
@@ -12,18 +16,21 @@ one that was deleted. The server applies a body in one transaction or not at all
 from __future__ import annotations
 
 import gzip
+import hashlib
 import io
 import json
 import os
+import secrets
 import sqlite3
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 BATCH_BYTES = 8_000_000
 MAX_BODY = 64_000_000  # compressed
-MAX_RAW = 600_000_000
+MAX_RAW = 150_000_000  # applying a body takes about 3.5 times this in memory
 TABLES = {
     "messages": ("seq", "ts", "role", "kind", "model", "effort", "text", "owner", "usage_key"),
     "usage": (
@@ -64,24 +71,44 @@ def record(con: sqlite3.Connection, sid: str) -> dict:
     return out
 
 
-def batches(con: sqlite3.Connection, after: int, limit: int = BATCH_BYTES) -> Iterator[bytes]:
+def _pack(head: dict, lines: list[str], what: str) -> bytes:
+    raw = "\n".join([json.dumps(head), *lines]).encode()
+    body = gzip.compress(raw, 3)
+    if len(raw) > MAX_RAW or len(body) > MAX_BODY:
+        raise SyncError(f"{what} is too large to push ({len(raw):,} bytes)")
+    return body
+
+
+def _quota(con: sqlite3.Connection) -> list[list]:
+    return [list(r) for r in con.execute(f"SELECT {','.join(QUOTA)} FROM quota ORDER BY at")]
+
+
+def quota_digest(con: sqlite3.Connection) -> str:
+    return hashlib.sha256(json.dumps(_quota(con)).encode()).hexdigest()
+
+
+def batches(
+    con: sqlite3.Connection, after: int, limit: int = BATCH_BYTES, upto: int = 2**62
+) -> Iterator[bytes]:
     src = source_id(con)
     start, last, lines, size = after, after, [], 0
 
-    quota = [list(r) for r in con.execute(f"SELECT {','.join(QUOTA)} FROM quota")]
-
     def body() -> bytes:
-        head = json.dumps({"source": src, "from": start, "to": last, "quota": quota})
-        return gzip.compress("\n".join([head, *lines]).encode(), 3)
+        return _pack({"source": src, "from": start, "to": last}, lines, "a batch")
 
-    for n, sid in con.execute("SELECT n, sid FROM changes WHERE n > ? ORDER BY n", (after,)):
+    rows = "SELECT n, sid FROM changes WHERE n > ? AND n <= ? ORDER BY n"
+    for n, sid in con.execute(rows, (after, upto)):
         line = json.dumps(record(con, sid), separators=(",", ":"))
+        if lines and size + len(line) > limit:  # a large session travels alone
+            yield body()
+            start, lines, size = last, [], 0
+        if len(line) > limit:
+            yield _pack({"source": src, "from": start, "to": n}, [line], f"session {sid}")
+            start = last = n
+            continue
         lines.append(line)
         size += len(line)
         last = n
-        if size >= limit:
-            yield body()
-            start, lines, size = last, [], 0
     if lines:
         yield body()
 
@@ -133,6 +160,12 @@ def apply(con: sqlite3.Connection, body: bytes) -> dict:
                 verb = "INSERT OR REPLACE" if t == "usage" else "INSERT"
                 _insert(con, t, ("sid", *cols), [[sid, *r] for r in d[t]], verb)
         _insert(con, "quota", QUOTA, head.get("quota") or [], "INSERT OR REPLACE")
+        if "keep" in head:
+            keep = set(head["keep"])
+            for (sid,) in con.execute("SELECT sid FROM sessions").fetchall():
+                if sid not in keep:
+                    drop_session(con, sid)
+                    n += 1
         con.execute("INSERT OR REPLACE INTO peers(source, n) VALUES (?,?)", (source, to))
         con.commit()
         return {"n": to, "sessions": n}
@@ -152,12 +185,25 @@ def read_token(path: str | None = None) -> str:
         raise SyncError(f"no token at {p} ({e.strerror})") from None
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib would repeat the token to wherever a redirect points."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_open = urllib.request.build_opener(_NoRedirect).open
+
+
 def call(url: str, token: str, body: bytes | None = None, timeout: float = 300) -> dict:
+    u = urllib.parse.urlsplit(url)
+    if u.scheme != "https" and u.hostname not in ("127.0.0.1", "localhost", "::1"):
+        raise SyncError("use an https:// address: the token would cross the network in clear")
     req = urllib.request.Request(url, data=body, headers={"Authorization": f"Bearer {token}"})
     if body is not None:
         req.add_header("Content-Type", "application/x-tix-push")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _open(req, timeout=timeout) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
         try:
@@ -169,20 +215,47 @@ def call(url: str, token: str, body: bytes | None = None, timeout: float = 300) 
         raise SyncError(f"cannot reach {url.split('/api/')[0]}: {e}") from None
 
 
-def push(con: sqlite3.Connection, server: str, token: str, log=lambda s: None) -> int:
-    """Send everything the server has not applied. Returns the number of sessions sent."""
+def _offered(con: sqlite3.Connection, key: str) -> int:
+    r = con.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return int(r[0]) if r else 0
+
+
+def push(
+    con: sqlite3.Connection, server: str, token: str, log=lambda s: None, prune: bool = False
+) -> int:
+    """Send everything the server has not applied. Returns the number of sessions sent.
+
+    prune also drops the server's sessions that this index lacks; only for its single source.
+    """
     base = server.rstrip("/")
-    at = call(f"{base}/api/push?source={source_id(con)}", token)["n"]
+    key = f"offered:{base}"
+    there = call(f"{base}/api/push?source={source_id(con)}", token)
+    if there["n"] > _offered(con, key):
+        log("push: the server has seen a later state of this index; sending everything again")
+        with con:
+            con.execute("DELETE FROM meta WHERE key LIKE 'offered:%'")
+            con.execute("UPDATE meta SET value=? WHERE key='source_id'", (secrets.token_hex(8),))
+        there = call(f"{base}/api/push?source={source_id(con)}", token)
+    at = there["n"]
+    with con:  # before anything is sent, so a lost reply is not taken for a restore
+        top = con.execute("SELECT coalesce(max(n), 0) FROM changes").fetchone()[0]
+        con.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, str(max(top, at))))
     con.execute("BEGIN")  # one snapshot for the whole push
     try:
-        top = con.execute("SELECT coalesce(max(n), 0) FROM changes").fetchone()[0]
-        if at > top:
-            raise SyncError(f"server is ahead of this index ({at} > {top}): was it restored?")
-        sent = 0
-        for body in batches(con, at):
+        src, sent = source_id(con), 0
+        if there.get("quota") != quota_digest(con):
+            head = {"source": src, "from": at, "to": at, "quota": _quota(con)}
+            call(f"{base}/api/push", token, _pack(head, [], "the quota table"))
+        for body in batches(con, at, upto=top):
             r = call(f"{base}/api/push", token, body)
+            at = r["n"]
             sent += r["sessions"]
-            log(f"push: {sent} sessions, at {r['n']} of {top}")
+            log(f"push: {sent} sessions, at {at} of {top}")
+        if prune:
+            keep = [r[0] for r in con.execute("SELECT sid FROM sessions")]
+            head = {"source": src, "from": at, "to": at, "keep": keep}
+            r = call(f"{base}/api/push", token, _pack(head, [], "the session list"))
+            log(f"push: dropped {r['sessions']} sessions this index does not have")
         return sent
     finally:
         con.rollback()
