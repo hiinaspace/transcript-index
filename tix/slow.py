@@ -44,7 +44,7 @@ TEST = re.compile(
     r"|\btest[-_][\w-]+\.(?:gd|sh|py)\b"
 )
 BUILD = re.compile(
-    r"cargo\s+(?:\S+\s+)?(?:build|check|clippy)|\bninja\b|\bmeson\b|\bmake\b(?!\w)|\bscons\b"
+    r"cargo\s+(?:\S+\s+)?(?:build|check|clippy)|\bninja\b|\bmeson\b|(?<![\w/.-])make(?![\w(.-])|\bscons\b"
     r"|\bcmake\b|nix\s+build|nixos-rebuild|(?:podman|docker) build|npm\s+run\s+build|\btsc\b"
     r"|\bbuild[\w-]*\.sh|npm (?:ci|install)|flutter build"
 )

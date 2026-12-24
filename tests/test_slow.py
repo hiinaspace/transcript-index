@@ -26,6 +26,9 @@ def runs(*seconds, text="npm test", project="app", every=600.0):
         ("grep -rn 'npm test' docs", None),
         ("cat > x.sh <<'EOF'\nnpm test\nEOF", None),
         ("codex exec 'run npm test'", None),
+        ("make -j8", "build"),
+        ("uv run make-sounds.py", None),
+        ("python - <<< 'top = make(1, 2)'", None),
         ("ls", None),
     ],
 )
