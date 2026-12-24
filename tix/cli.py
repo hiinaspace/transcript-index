@@ -4,6 +4,7 @@ tix ingest [--only claude-code,codex,antigravity,claude-ai,chatgpt,agentsview] [
 tix usage  [--days 14 | --since DATE] [--until T] [--by project,model|session,loop,headless,hour,..]
            [--weekly] [--service S] [--model M] [--headless include|exclude|only]   ($, assumed prices)
 tix calibrate [--bar all|fable]     $ per 1% of weekly quota bar (needs `tix ingest --only quota`)
+tix slow [--days 2] [--log FILE] [--refusals LOG]   slow or slowing tests and builds, long waits
 tix wakes [SESSION] [--days 7] [--min-cost 5] [--calls]   $ by turn starter, ctx size
 tix search PHRASE [--service S] [--owner] [--no-tools] [--since DATE] [-n 20] [--server URL]
 tix push --to URL                  send changed sessions to a tix server
@@ -24,8 +25,9 @@ import json
 import os
 import sys
 from collections import defaultdict
+from pathlib import Path
 
-from . import db, find, pricing, report
+from . import db, find, pricing, report, slow
 from .find import plain
 from .query import BadRequest
 
@@ -329,6 +331,11 @@ def cmd_export_status(a):
     print(json.dumps(report.export_status(con, a.days)))
 
 
+def cmd_slow(a):
+    con = db.connect(a.db, readonly=True)
+    slow.report(con, a.days, a.refusals or [], a.log)
+
+
 def cmd_wakes(a):
     con = db.connect(a.db, readonly=True)
     report.wakes(con, _since(a), a.until, a.session, a.min_cost, a.calls)
@@ -596,6 +603,12 @@ def main(argv=None):
     s.add_argument("--no-ingest", action="store_true")
     s.add_argument("--workers", type=int, default=4)
     s.set_defaults(f=cmd_export_status)
+
+    s = sub.add_parser("slow", help="tests, builds and waits that take longer than they should")
+    s.add_argument("--days", type=float, default=2)
+    s.add_argument("--refusals", type=Path, action="append", metavar="LOG", help="launcher log")
+    s.add_argument("--log", type=Path, help="append new findings to this JSONL file, print a count")
+    s.set_defaults(f=cmd_slow)
 
     s = sub.add_parser("wakes", help="$ by what started each turn; context size; >300k flag")
     s.add_argument("session", nargs="?", help="session id prefix (omit: all above --min-cost)")

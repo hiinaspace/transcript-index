@@ -26,6 +26,7 @@ uv run tix words --days 7 --project org-web      # S's own typed words
 uv run tix util --days 7 --min-wall 5            # where each thread's wall time went
 uv run tix util --by project --days 30 --json
 uv run tix ingest --respan                       # re-parse live logs to backfill spans
+uv run tix slow --days 7                          # slow or slowing tests and builds, long waits
 uv run tix states --rebuild [--days N]          # materialize the per-thread state partition
 uv run tix serve [--host 127.0.0.1] [--port 8765]   # zoomable live Gantt in the browser
 uv run tix stats
