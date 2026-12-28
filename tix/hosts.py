@@ -82,6 +82,8 @@ class Origins:
             scheme = "https" if gui.get("tls") == "true" else "http"
             self.base, self.key = f"{scheme}://{addr}", gui.findtext("apikey")
         for f in root.findall("folder"):
+            if f.findtext("paused") == "true":
+                continue  # its files cannot be asked about; treat them as not shared
             p = os.path.expanduser(f.get("path", "")).rstrip("/") + "/"
             self.folders.append((p, f.get("id", "")))
         self.folders.sort(key=lambda x: -len(x[0]))

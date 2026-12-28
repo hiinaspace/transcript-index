@@ -70,3 +70,18 @@ def test_recorded_only_with_a_record(tmp_path, monkeypatch):
     monkeypatch.setattr(o, "_file", lambda fid, rel: answers[rel])
     assert o.recorded(f"{home}/.claude/projects/a.jsonl") == "one"
     assert o.recorded(f"{home}/.claude/projects/c.jsonl") is None
+
+
+def test_paused_folder_counts_as_not_shared(tmp_path, monkeypatch):
+    """Asking about one is an error, which would otherwise read as Syncthing being down."""
+    monkeypatch.setattr(hosts, "HOME", tmp_path)
+    cfg = tmp_path / "config.xml"
+    cfg.write_text(
+        "<configuration><gui><address>127.0.0.1:1</address><apikey>k</apikey></gui>"
+        f'<folder id="on" path="{tmp_path}/on"><paused>false</paused></folder>'
+        f'<folder id="off" path="{tmp_path}/off"><paused>true</paused></folder></configuration>'
+    )
+    o = hosts.Origins(str(cfg), devices_file=tmp_path / "none")
+    assert o.host(f"{tmp_path}/off/x.jsonl") == hosts.HOST
+    assert not o.failed
+    assert o.locate(f"{tmp_path}/on/x.jsonl") == ("on", "x.jsonl")
