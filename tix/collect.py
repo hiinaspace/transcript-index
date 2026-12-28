@@ -206,6 +206,13 @@ def fetch(dest: str, into: Path, rels: list[str]) -> None:
     cmd = ["rsync", "-t", "--from0", "--files-from=-", "--ignore-missing-args", "--no-implied-dirs"]
     cmd += ["-e", shlex.join(SSH), f"{dest}:", f"{into}/"]
     r = subprocess.run(cmd, input=b"\0".join(map(os.fsencode, rels)), capture_output=True)
+    if r.returncode == 4 and len(rels) > 1 and b"rejecting unrequested" in r.stderr:
+        # rsync 3.5.2 sometimes refuses a whole valid list, naming a parent folder of one entry.
+        # Cause unknown; it depends on which names are listed together, and smaller lists pass.
+        half = len(rels) // 2
+        fetch(dest, into, rels[:half])
+        fetch(dest, into, rels[half:])
+        return
     # 24: a file vanished between the listing and the copy, which a live host does all day.
     if r.returncode not in (0, 24):
         why = r.stderr.decode(errors="replace").strip().splitlines()

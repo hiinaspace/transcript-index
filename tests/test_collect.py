@@ -67,6 +67,30 @@ def test_copy_update_and_never_delete(box):
     assert (logs / "far" / odd).exists()  # pruned there, kept here
 
 
+def test_refused_batch_is_split_and_every_file_still_asked_for(tmp_path, monkeypatch):
+    asked = []
+
+    def rsync(cmd, input, capture_output):
+        names = input.split(b"\0")
+        if len(names) > 1 and sum(map(len, names)) % 3 == 0 or len(names) > 5:
+            err = b"ERROR: rejecting unrequested file-list name: x\nrsync error: (code 4)\n"
+            return subprocess.CompletedProcess(cmd, 4, b"", err)
+        asked.extend(names)
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(collect.subprocess, "run", rsync)
+    rels: list[str] = [CC.format("n" * i) for i in range(1, 40)]
+    collect.fetch("far", tmp_path, rels)
+    assert sorted(asked) == sorted(r.encode() for r in rels)
+
+    def broken(cmd, input, capture_output):
+        return subprocess.CompletedProcess(cmd, 4, b"", b"ERROR: rejecting unrequested name\n")
+
+    monkeypatch.setattr(collect.subprocess, "run", broken)
+    with pytest.raises(collect.CollectError, match="rc 4"):
+        collect.fetch("far", tmp_path, rels)
+
+
 @needs_rsync
 def test_file_that_vanishes_midway_is_not_an_error(box):
     _, logs, far = box
