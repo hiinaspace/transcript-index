@@ -123,6 +123,23 @@ def test_plan_never_takes_what_another_host_made(theirs, ours, taken, made):
     }
 
 
+def test_leftover_copies_of_our_own_logs_are_not_taken_without_syncthing():
+    """The state after the shared folders stop: no makers, and the far home still has our files."""
+    theirs: dict[str, collect.Stat] = {
+        CC.format(n): (1, 1) for n in ("ours", "new", "old", "third")
+    }
+    collected: dict[str, collect.Stat] = {CC.format("old"): (1, 1)}
+    here = {CC.format(n) for n in ("ours", "old", "third")}  # stale copies went both ways
+    for maker in (lambda rel: None, lambda rel: None if rel in here else "far"):
+        todo, foreign, unknown = collect.plan(
+            "far", theirs, collected, {CC.format("third")}, maker, here=here
+        )
+        assert (todo, foreign, unknown) == ([CC.format("new")], 2, 0)
+    # The same for a session we are writing right now.
+    fresh: dict[str, collect.Stat] = {CC.format("ours"): (1, 1000)}
+    assert collect.plan("far", fresh, {}, set(), lambda r: None, now=1001, here=here)[:2] == ([], 1)
+
+
 def test_archived_rollout_is_looked_up_where_it_was():
     name = "rollout-2026-09-08T15-48-44-01a082fe-af87-7503-8189-e578b7374d20.jsonl"
     was = f".codex/sessions/2026/09/08/{name}"

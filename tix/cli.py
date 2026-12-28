@@ -159,6 +159,7 @@ def cmd_collect(a):
         sys.exit(1 if bad else 0)
 
     failed = []
+    here = C.scan(C.HOME)
     for host, dest in C.read_config().items():
         if host == HOST:
             continue
@@ -169,7 +170,9 @@ def cmd_collect(a):
                 theirs,
                 C.scan(logs / host),
                 C.claims(logs, host),
-                lambda rel, host=host: maker(rel) if shared(rel) else host,
+                # Outside a shared folder only a leftover copy of ours can be someone else's.
+                lambda rel, host=host: maker(rel) if shared(rel) or rel in here else host,
+                here=here,
             )
             if todo and not a.dry_run:
                 C.fetch(dest, logs / host, todo)

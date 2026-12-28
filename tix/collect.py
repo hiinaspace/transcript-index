@@ -20,7 +20,7 @@ import shlex
 import sqlite3
 import subprocess
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from pathlib import Path
 
 HOME = Path.home()
@@ -169,8 +169,13 @@ def plan(
     taken: set[str],
     maker: Callable[[str], str | None] | None = None,
     now: float | None = None,
+    here: Collection[str] = (),
 ) -> tuple[list[str], int, int]:
-    """(paths to copy, how many belong to another host, how many have no known maker yet)."""
+    """(paths to copy, how many belong to another host, how many have no known maker yet).
+
+    `here` is what this host's own home holds. Once Syncthing is gone nothing says who made a file,
+    but one that sits in both homes and in no host's folder is this host's, left behind over there.
+    """
     todo, foreign, unknown = [], 0, 0
     now = time.time() if now is None else now
     for rel, st in theirs.items():
@@ -183,6 +188,9 @@ def plan(
             continue
         if maker is not None:
             who = maker(rel)
+            if who is None and rel in here:
+                foreign += 1
+                continue
             if who is None and now - st[1] < SETTLED:
                 unknown += 1
                 continue
