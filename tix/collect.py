@@ -234,7 +234,9 @@ def check(home: Path, logs: Path, here: str, maker: Callable[[str], str | None])
         if who is None or who == here:
             continue
         r = out.setdefault(who, {"same": 0, "behind": 0, "missing": []})
-        have = held.setdefault(who, scan(logs / who)).get(rel)
+        if who not in held:
+            held[who] = scan(logs / who)
+        have = held[who].get(rel)
         if have is None:
             r["missing"].append(rel)
         elif have == st:

@@ -143,6 +143,20 @@ def test_seed_files_logs_by_maker(box):
     assert r == {"far": {"same": 1, "behind": 0, "missing": []}}
 
 
+def test_check_reads_each_folder_once(box, monkeypatch):
+    home, logs, _ = box
+    made = {CC.format(i): "far" for i in range(5)}
+    for rel in made:
+        put(home, rel)
+    list(collect.seed(home, logs, "here", made.get))
+    real, seen = collect.scan, []
+    monkeypatch.setattr(collect, "scan", lambda d: seen.append(d) or real(d))
+    (logs / "far" / CC.format(0)).unlink()
+    r = collect.check(home, logs, "here", made.get)["far"]
+    assert (r["same"], r["missing"]) == (4, [CC.format(0)])
+    assert len(seen) == 2
+
+
 def test_config(tmp_path):
     c = tmp_path / "collect"
     c.write_text("# hosts\none\ntwo me@two.example\n")
