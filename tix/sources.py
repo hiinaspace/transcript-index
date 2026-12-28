@@ -11,9 +11,10 @@ import json
 import os
 import re
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
+from . import collect
 from .model import Msg, Session, Usage, typed
 from .spans import AgySpans, ClaudeSpans, CodexSpans
 from .wake import turn_kind
@@ -75,12 +76,28 @@ def _jdump(x) -> str:
 # ---------------------------------------------------------------- Claude Code
 
 
+def homes() -> list[Path]:
+    """Homes to read logs from: the hosts' folders of collected logs (tix/collect.py), then this one."""
+    return [*collect.homes(), HOME]
+
+
+def _one_each(found: Iterable[tuple[str, str]]) -> list[str]:
+    """The first path of each key. Homes are read collected-first, so while a shared folder still
+    puts another host's logs in this home too, the copy that names its host is the one used."""
+    out: dict[str, str] = {}
+    for key, p in found:
+        out.setdefault(key, p)
+    return list(out.values())
+
+
 def claude_code_files() -> list[str]:
-    base = str(HOME / ".claude/projects")
     # Subagents live in <sid>/subagents/agent-*.jsonl; Workflow agents one level
     # deeper in <sid>/subagents/workflows/wf_*/agent-*.jsonl (journal.jsonl is not a transcript).
-    return glob.glob(f"{base}/*/*.jsonl") + glob.glob(
-        f"{base}/*/*/subagents/**/agent-*.jsonl", recursive=True
+    return _one_each(
+        (p[len(base) :], p)
+        for base in (str(h / ".claude/projects") for h in homes())
+        for p in glob.glob(f"{base}/*/*.jsonl")
+        + glob.glob(f"{base}/*/*/subagents/**/agent-*.jsonl", recursive=True)
     )
 
 
@@ -293,13 +310,25 @@ def parse_claude_code(path: str) -> Session | None:
 # ---------------------------------------------------------------- Codex
 
 
+def _mtime(path: str) -> int:
+    try:
+        return int(os.stat(path).st_mtime)
+    except OSError:
+        return 0
+
+
 def codex_files() -> list[str]:
-    base = str(HOME / ".codex")
-    return [
-        p
-        for p in glob.glob(f"{base}/sessions/*/*/*/*") + glob.glob(f"{base}/archived_sessions/*")
-        if p.endswith((".jsonl", ".jsonl.zst"))
-    ]
+    # Codex compresses a finished rollout in place and moves archived ones. A collected folder keeps
+    # what it has seen, so one rollout can be there twice: the newest copy counts.
+    def rollouts(home: Path) -> list[str]:
+        base = str(home / ".codex")
+        found = glob.glob(f"{base}/sessions/*/*/*/*") + glob.glob(f"{base}/archived_sessions/*")
+        logs = [p for p in found if p.endswith((".jsonl", ".jsonl.zst"))]
+        return sorted(logs, key=lambda p: (_mtime(p), p.endswith(".zst")), reverse=True)
+
+    return _one_each(
+        (os.path.basename(p).removesuffix(".zst"), p) for h in homes() for p in rollouts(h)
+    )
 
 
 def codex_titles() -> dict[str, str]:
@@ -472,7 +501,7 @@ def _codex_usage(key, ts, model, effort, u) -> Usage:
 # conversation_summaries.db (sqlite, beside brain/) has titles, workspaces and
 # parent_conversation_id for subagents.
 
-AGY_ROOTS = (HOME / ".gemini/antigravity", HOME / ".gemini/antigravity-cli")
+AGY_DIRS = (".gemini/antigravity", ".gemini/antigravity-cli")
 AGY_REQ_RE = re.compile(r"<USER_REQUEST>\n?(.*?)\n?</USER_REQUEST>", re.S)
 AGY_TIMING_RE = re.compile(r"(?:Created|Completed) At: (\S+)\n?")
 AGY_MSG_RE = re.compile(r"\[Message\] timestamp=\S+ sender=(\S+)")
@@ -485,14 +514,14 @@ AGY_NUDGE = "You did not call any tools"
 
 
 def antigravity_files() -> list[str]:
-    out = []
-    for root in AGY_ROOTS:
-        for d in glob.glob(f"{root}/brain/*/.system_generated/logs"):
+    found = []
+    for base in (str(h / d) for h in homes() for d in AGY_DIRS):
+        for d in glob.glob(f"{base}/brain/*/.system_generated/logs"):
             for name in ("transcript_full.jsonl", "transcript.jsonl"):
                 if os.path.exists(f"{d}/{name}"):
-                    out.append(f"{d}/{name}")
+                    found.append((os.path.basename(base) + d[len(base) :], f"{d}/{name}"))
                     break
-    return out
+    return _one_each(found)
 
 
 _agy_meta_cache: dict[str, dict] | None = None
@@ -505,7 +534,7 @@ def antigravity_meta() -> dict[str, dict]:
     if _agy_meta_cache is not None:
         return _agy_meta_cache
     out: dict[str, dict] = {}
-    for root in AGY_ROOTS:
+    for root in (h / d for h in homes() for d in AGY_DIRS):
         p = root / "conversation_summaries.db"
         if not p.exists():
             continue
@@ -536,8 +565,9 @@ def antigravity_history() -> tuple[set[str], list[tuple[str, float]]]:
         return _agy_hist_cache
     ids: set[str] = set()
     untagged: list[tuple[str, float]] = []
-    p = HOME / ".gemini/antigravity-cli/history.jsonl"
-    if p.exists():
+    for p in (h / ".gemini/antigravity-cli/history.jsonl" for h in homes()):
+        if not p.exists():
+            continue
         for d in _records(str(p)):
             if d.get("type") == "slash_command":
                 continue

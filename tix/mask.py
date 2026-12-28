@@ -93,7 +93,9 @@ def _gitleaks(items: list[str], counts: Counter, scanner: Callable) -> list[str]
         return items
     if len(items) > 1 and sum(map(len, items)) > BATCH_CHARS:
         return _halves(items, counts, scanner)
-    found = {s: r for r, s in scanner(SEP.join(items)) if s and not s.startswith("<redacted:")}
+    found: dict[str, str] = {
+        s: r for r, s in scanner(SEP.join(items)) if s and not s.startswith("<redacted:")
+    }
     if not found:
         return items
     if any(not any(s in t for t in items) for s in found):

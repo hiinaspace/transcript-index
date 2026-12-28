@@ -23,6 +23,8 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from . import collect
+
 HOST = os.uname().nodename
 HOME = Path.home()
 CONFIGS = (
@@ -130,13 +132,18 @@ class Origins:
         return self.names.get(dev, f"syncthing:{dev}")
 
     def recorded(self, path: str) -> str | None:
-        """Host that created path if Syncthing has a record of it (even deleted), else None."""
+        """Host that created path if there is a record of it (even deleted), else None."""
+        if kept := collect.host_of(path):
+            return kept
         dev = self.device(path)
         return self.name(dev) if dev else None
 
     def host(self, path: str) -> str | None:
         """Host that created path; this host for a file Syncthing doesn't know; None when
-        Syncthing can't be asked (the caller keeps whatever host it had)."""
+        Syncthing can't be asked (the caller keeps whatever host it had). A collected log's folder
+        names its host, whatever Syncthing says."""
+        if kept := collect.host_of(path):
+            return kept
         dev = self.device(path)
         if dev is None:
             return None if self.failed else HOST

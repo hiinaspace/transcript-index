@@ -117,6 +117,75 @@ def cmd_hosts(a):
         print(f"{n:7d}  {old or '-'} -> {new}")
 
 
+def cmd_collect(a):
+    """Copy other hosts' logs here, one folder per host ($TIX_LOGS)."""
+    from collections import Counter
+
+    from . import collect as C
+    from .hosts import HOST, Origins
+
+    logs = C.logs_dir()
+    if logs is None:
+        raise SystemExit("collect: set TIX_LOGS to the folder that holds one folder per host")
+    o = Origins()
+
+    def maker(rel: str) -> str | None:
+        for r in (rel, *C.former_paths(rel)):
+            if who := o.recorded(str(C.HOME / r)):
+                return who
+        return None
+
+    def shared(rel: str) -> bool:
+        return bool(o.base) and o.locate(str(C.HOME / rel)) is not None
+
+    if a.seed:
+        n = Counter(host for host, _ in C.seed(C.HOME, logs, HOST, maker))
+        if o.failed:
+            raise SystemExit("collect: Syncthing stopped answering; run --seed again")
+        print("seeded:", dict(n) or "nothing new")
+        return
+    if a.adopt:
+        print(f"adopted: {C.adopt(db.connect(a.db), C.HOME, logs)} files")
+        return
+    if a.check:
+        bad = False
+        for host, r in sorted(C.check(C.HOME, logs, HOST, maker).items()):
+            print(f"{host}: {r['same']} same, {r['behind']} behind, {len(r['missing'])} missing")
+            for rel in r["missing"][:5]:
+                print(f"  missing {rel}")
+            bad = bad or bool(r["missing"])
+        if o.failed:
+            raise SystemExit("collect: Syncthing stopped answering; the check is not complete")
+        sys.exit(1 if bad else 0)
+
+    failed = []
+    for host, dest in C.read_config().items():
+        if host == HOST:
+            continue
+        try:
+            theirs = C.remote_scan(dest)
+            todo, foreign, unknown = C.plan(
+                host,
+                theirs,
+                C.scan(logs / host),
+                C.claims(logs, host),
+                lambda rel, host=host: maker(rel) if shared(rel) else host,
+            )
+            if todo and not a.dry_run:
+                C.fetch(dest, logs / host, todo)
+        except C.CollectError as e:
+            # A sleeping laptop is normal; the next run catches up.
+            print(f"{host}: skipped ({e})")
+            failed.append(host)
+            continue
+        verb = "would copy" if a.dry_run else "copied"
+        print(
+            f"{host}: {verb} {len(todo)} of {len(theirs)}; {foreign} made elsewhere, {unknown} not known yet"
+        )
+    if failed and a.strict:
+        sys.exit(1)
+
+
 def cmd_rehome(a):
     """Rewrite a path prefix in files.path and sessions.file, after moving the index to a host
     whose replicated logs live under another home, so unchanged files are not re-parsed."""
@@ -587,6 +656,23 @@ def main(argv=None):
     s = sub.add_parser("hosts", help="set live-log sessions' host from Syncthing file origins")
     s.add_argument("--dry-run", action="store_true", help="change nothing; print old -> new counts")
     s.set_defaults(f=cmd_hosts)
+
+    s = sub.add_parser("collect", help="copy other hosts' logs here over ssh, a folder per host")
+    s.add_argument("--dry-run", action="store_true", help="list and count, copy nothing")
+    s.add_argument("--strict", action="store_true", help="fail if any host could not be reached")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument(
+        "--seed", action="store_true", help="link logs Syncthing already brought here into place"
+    )
+    g.add_argument(
+        "--check", action="store_true", help="compare the folders with what Syncthing brought"
+    )
+    g.add_argument(
+        "--adopt",
+        action="store_true",
+        help="point the index at the collected copies, so they are not parsed again",
+    )
+    s.set_defaults(f=cmd_collect)
 
     s = sub.add_parser("rehome", help="rewrite a path prefix in the files and sessions tables")
     s.add_argument("old")

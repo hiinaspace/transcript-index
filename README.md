@@ -49,6 +49,12 @@ pull read-only copies elsewhere:
   Syncthing REST API for the file's version vector, and the device with the lowest counter
   made it. Devices reached only through a relay peer get names from `~/.config/tix/devices`
   (`SHORTID name` per line). `tix hosts` backfills existing sessions.
+- Without a shared folder, `tix collect` brings the logs over ssh instead: list the hosts in
+  `~/.config/tix/collect` (`HOST [SSH-DESTINATION]` per line) and set `TIX_LOGS` to a folder. Each
+  host gets its own folder there, which is also its `host` label, and nothing in it is ever deleted.
+  Coming from Syncthing: `tix collect --seed` links what is already here into place, `--check`
+  compares the two, and `--adopt` repoints the index so nothing is parsed twice. Ingest reads the
+  folders once `TIX_LOGS` is in its environment too.
 - After moving an index to a host whose home differs, `tix rehome OLD NEW` rewrites stored
   paths so unchanged files aren't parsed again (Syncthing keeps mtimes).
 - Elsewhere, `./pull` copies the main index page by page with `sqlite3_rsync` from
