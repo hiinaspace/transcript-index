@@ -383,3 +383,36 @@ def test_one_field_does_not_turn_the_next_into_a_key(monkeypatch):
     v = {"title": "set the api token:", "project": word, "sid": "x:1"}
     assert mask.texts([f"{v['title']} {word}"]) != [f"{v['title']} {word}"]  # together: a match
     assert mask.tree(v) == v
+
+
+def test_configured_server_is_the_default_and_falls_back(pair, tmp_path, monkeypatch, capsys):
+    main, _, url, _app = pair
+    _add(main, "x:1", "alpha on the server")
+    sync.push(main, url, PUSH)
+    local = tmp_path / "local.db"
+    _add(db.connect(local), "x:2", "alpha kept locally")
+    monkeypatch.setattr(db, "DEFAULT_DB", local)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("TIX_SERVER", raising=False)
+    monkeypatch.delenv("TIX_TOKEN_FILE", raising=False)
+    conf = tmp_path / ".config/tix"
+    conf.mkdir(parents=True)
+    (conf / "token").write_text(READ)
+
+    def search(*extra):
+        cli.main(["search", "alpha", *extra])
+        return capsys.readouterr()
+
+    assert "locally" in search().out  # nothing configured
+    (conf / "server").write_text(url + "\n")
+    assert "on the server" in search().out
+    assert "locally" in search("--server", "").out
+    cli.main(["--db", str(tmp_path / "main.db"), "search", "alpha"])
+    assert "on the server" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="400"):  # a bad query is an error, not an outage
+        search("--raw", "--since", "x" * 50)
+    (conf / "server").write_text("http://127.0.0.1:9")
+    got = search()
+    assert "locally" in got.out and "using the local copy" in got.err
+    with pytest.raises(SystemExit, match="cannot reach"):
+        search("--server", "http://127.0.0.1:9")

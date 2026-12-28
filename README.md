@@ -534,6 +534,9 @@ away from the logs, on a copy that the main index keeps up to date:
     tix push --to https://NAME --token-file push-token     # on the main index, after each ingest
     TIX_SERVER=https://NAME tix search "some words"         # anywhere; token in ~/.config/tix/token
 
+Put the address in `~/.config/tix/server` to make it the default for `tix search` and `tix context`.
+If that server cannot be reached and there is a local index, they say so and use the local one.
+
 A push sends only sessions that changed since the server's last one, each push body is applied whole
 or not at all, and the server never parses logs. If the main index is restored from a backup, the next
 push notices and sends everything again; sessions only the server has are kept unless you add

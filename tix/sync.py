@@ -51,6 +51,10 @@ class SyncError(RuntimeError):
     """The push was refused or malformed."""
 
 
+class Unavailable(SyncError):
+    """No server answered, or it is failing; asking later or elsewhere may work."""
+
+
 class Conflict(SyncError):
     """The server is not where the sender thought: read its position again."""
 
@@ -210,9 +214,10 @@ def call(url: str, token: str, body: bytes | None = None, timeout: float = 300) 
             msg = json.load(e).get("error", "")
         except ValueError:
             msg = ""
-        raise (Conflict if e.code == 409 else SyncError)(f"HTTP {e.code} {msg}".strip()) from None
+        kind = Conflict if e.code == 409 else Unavailable if e.code >= 500 else SyncError
+        raise kind(f"HTTP {e.code} {msg}".strip()) from None
     except (OSError, ValueError) as e:
-        raise SyncError(f"cannot reach {url.split('/api/')[0]}: {e}") from None
+        raise Unavailable(f"cannot reach {url.split('/api/')[0]}: {e}") from None
 
 
 def _offered(con: sqlite3.Connection, key: str) -> int:

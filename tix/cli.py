@@ -341,15 +341,33 @@ def cmd_wakes(a):
     report.wakes(con, _since(a), a.until, a.session, a.min_cost, a.calls)
 
 
-def _remote(a, path: str, params: dict) -> dict:
+def _server() -> str | None:
+    """The server search and context ask by default: $TIX_SERVER, or ~/.config/tix/server."""
+    if (env := os.environ.get("TIX_SERVER")) is not None:
+        return env or None
+    try:
+        return (Path.home() / ".config/tix/server").read_text().strip() or None
+    except OSError:
+        return None
+
+
+def _remote(a, path: str, params: dict) -> dict | None:
+    """The server's answer, or None to use the local index instead."""
+    if a.server is None and a.db == str(db.DEFAULT_DB):
+        a.server, a.server_configured = _server(), True
+    if not a.server:
+        return None
     from urllib.parse import urlencode
 
-    from .sync import SyncError, call, read_token
+    from .sync import SyncError, Unavailable, call, read_token
 
     q = {k: int(v) if isinstance(v, bool) else v for k, v in params.items() if v is not None}
     try:
-        return call(f"{a.server.rstrip('/')}/api/{path}?{urlencode(q)}", read_token(), timeout=60)
+        return call(f"{a.server.rstrip('/')}/api/{path}?{urlencode(q)}", read_token(), timeout=20)
     except SyncError as e:
+        if isinstance(e, Unavailable) and a.server_configured and Path(a.db).exists():
+            print(f"tix: {e}; using the local copy, which may be older", file=sys.stderr)
+            return None
         sys.exit(f"tix: {e}")
 
 
@@ -357,8 +375,9 @@ def _recent(a):
     """`tix search --project P --recent`: that project's newest sessions, no text needed.
     Resolves "the other thread" pointers, which carry no topic words."""
     p = {"project": a.project, "service": a.service, "since": a.since, "n": a.n}
-    if a.server:
-        rows = _remote(a, "recent", p)["sessions"]
+    res = _remote(a, "recent", p)
+    if res:
+        rows = res["sessions"]
     else:
         rows = find.recent(db.connect(a.db, readonly=True), **p)["sessions"]
     for r in rows:
@@ -395,9 +414,8 @@ def cmd_search(a):
         "since": a.since,
         "n": a.n,
     }
-    if a.server:
-        res = _remote(a, "search", p)
-    else:
+    res = _remote(a, "search", p)
+    if res is None:
         try:
             res = find.search(db.connect(a.db, readonly=True), scan=a.scan, **p)
         except BadRequest as e:
@@ -439,9 +457,8 @@ def cmd_context(a):
         "tools": not a.no_tools,
         "chars": a.chars,
     }
-    if a.server:
-        res = _remote(a, "context", p)
-    else:
+    res = _remote(a, "context", p)
+    if res is None:
         try:
             res = find.context(db.connect(a.db, readonly=True), **p)
         except BadRequest as e:
@@ -640,10 +657,10 @@ def main(argv=None):
     s.add_argument("--jsonl", action="store_true")
     s.add_argument(
         "--server",
-        default=os.environ.get("TIX_SERVER"),
-        help="ask a tix server (default $TIX_SERVER) instead of the local index",
+        help="ask a tix server instead of the local index; '' for local"
+        " (default $TIX_SERVER or ~/.config/tix/server, unless --db is given)",
     )
-    s.set_defaults(f=cmd_search)
+    s.set_defaults(f=cmd_search, server_configured=False)
 
     s = sub.add_parser("context", help="messages around a search hit: tix context SID SEQ")
     s.add_argument("sid")
@@ -657,10 +674,10 @@ def main(argv=None):
     s.add_argument("--jsonl", action="store_true")
     s.add_argument(
         "--server",
-        default=os.environ.get("TIX_SERVER"),
-        help="ask a tix server (default $TIX_SERVER) instead of the local index",
+        help="ask a tix server instead of the local index; '' for local"
+        " (default $TIX_SERVER or ~/.config/tix/server, unless --db is given)",
     )
-    s.set_defaults(f=cmd_context)
+    s.set_defaults(f=cmd_context, server_configured=False)
 
     s = sub.add_parser("push", help="send changed sessions to a tix server's copy")
     s.add_argument("--to", required=True, metavar="URL")
