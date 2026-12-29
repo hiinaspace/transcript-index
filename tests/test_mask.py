@@ -1,3 +1,4 @@
+import base64
 import random
 import shutil
 import string
@@ -101,3 +102,12 @@ def test_missing_gitleaks_writes_nothing(tmp_path, monkeypatch):
     with pytest.raises(mask.MaskError):
         write(con, _session("x:1", "hello"))
     assert con.execute("SELECT count(*) FROM messages").fetchone()[0] == 0
+
+
+@needs_gitleaks
+@pytest.mark.parametrize("cut", [None, 176, 177, 178, 179])
+def test_pem_key_encoded_again_is_masked_even_when_cut(cut):
+    # Config files hold keys as base64 of the PEM; gitleaks can't decode one cut at an odd length.
+    pem = "-----BEGIN EC PRIVATE KEY-----\n" + _fake(160, B64) + "\n-----END EC PRIVATE KEY-----\n"
+    key = base64.b64encode(pem.encode()).decode()[:cut]
+    assert key[60:100] not in mask.texts([f"    key: {key}"])[0]
