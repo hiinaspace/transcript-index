@@ -14,6 +14,12 @@ description = "Base64 DER private key without PEM armor (RSA PKCS#1/#8, EC SEC1/
 regex = '''(?:MII[A-Za-z0-9+/]{3}IBA(?:AKC|DANBgkqhkiG9w0BAQEFAASC)|MHcCAQEE|MIG[A-Za-z0-9+/]AgEAMBMGByqGSM49|MC4CAQAwBQYDK2VwBCIEI)[A-Za-z0-9+/]{20,}={0,2}'''
 keywords = ["mii", "mhccaqee", "mig", "mc4caqaw"]
 
+[[rules]]
+id = "pem-private-key-b64"
+description = "A whole PEM private key base64-encoded again, as in Talos and Kubernetes config; certificates don't match. The tail may be cut off. Seen 2026-12-28 in a config diff"
+regex = '''LS0tLS1CRUdJTiB(?:QUklWQVRF|FQyBQUklWQVRF|SU0EgUFJJVkFURS|EU0EgUFJJVkFURS|FRDI1NTE5IFBSSVZBVE|PUEVOU1NIIFBSSVZBVE|FTkNSWVBURUQgUFJJVkFUR)[A-Za-z0-9+/]{20,}={0,2}'''
+keywords = ["ls0tls1crudjti"]
+
 # Public keys and fingerprints are not secrets.
 [allowlist]
 description = "age and ssh public material"
