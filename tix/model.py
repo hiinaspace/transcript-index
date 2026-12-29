@@ -9,8 +9,12 @@ import sqlite3
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from . import mask
+
+if TYPE_CHECKING:
+    from .leaks import Ledger
 
 # Home directories of other hosts that hold the same tree as this one, colon-separated
 # (e.g. TIX_HOME_ALIASES=/home/alice:/home/a). Paths under them count as this host's.
@@ -125,6 +129,8 @@ class Session:
     usage: dict[str, Usage] = field(default_factory=dict)
     paths: Counter = field(default_factory=Counter)
     spans: list[Span] = field(default_factory=list)
+    # (time, hook name) where the harness kept a tool's original output over a hook's replacement
+    ignored_hooks: list[tuple[str | None, str]] = field(default_factory=list)
 
     def add(self, m: Msg) -> None:
         if m.text is None:
@@ -141,20 +147,30 @@ class Session:
         self.msgs.append(m)
 
 
-def write(con: sqlite3.Connection, s: Session, append_only: bool = False) -> str:
+def write(
+    con: sqlite3.Connection,
+    s: Session,
+    append_only: bool = False,
+    leaks: Ledger | None = None,
+) -> str:
     """Replace session s in the store. Returns 'new' | 'replaced' | 'kept'.
 
     append_only: exports are lossy snapshots; never let a shorter copy of a
     conversation overwrite a longer one already stored.
+    leaks: the ledger that records what gets masked (tix/leaks.py).
     """
     row = con.execute("SELECT n_msgs FROM sessions WHERE sid=?", (s.sid,)).fetchone()
     if row and append_only and (row[0] or 0) > len(s.msgs):
         return "kept"
     if mask.enabled():
-        masked = mask.texts([m.text for m in s.msgs] + [s.title or ""])
+        sink = leaks.sink(s) if leaks else None
+        masked = mask.texts([m.text for m in s.msgs] + [s.title or ""], sink=sink)
         for m, t in zip(s.msgs, masked, strict=False):
             m.text = t
         s.title = masked[-1] or None
+        if leaks:
+            leaks.hooks(s)
+            leaks.commit()
     con.execute("DELETE FROM messages WHERE sid=?", (s.sid,))
     con.execute("DELETE FROM usage WHERE sid=?", (s.sid,))
     con.execute("DELETE FROM spans WHERE sid=?", (s.sid,))

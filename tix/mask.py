@@ -36,6 +36,7 @@ PEM = re.compile(
     r"(?:-----END[ A-Z0-9]{0,40}PRIVATE KEY(?: BLOCK)?-----)?"
 )
 PEM_MARK = "<redacted:private-key>"
+Sink = Callable[[int, str, str], None]
 
 
 class MaskError(RuntimeError):
@@ -76,23 +77,39 @@ def _mark(rule: str, secret: str) -> str:
     return f"<redacted:{rule}:{secret[-4:]}>" if len(secret) >= 16 else f"<redacted:{rule}>"
 
 
-def texts(items: list[str], counts: Counter | None = None, scanner: Callable = scan) -> list[str]:
-    """items with every secret masked, same length and order."""
+def texts(
+    items: list[str],
+    counts: Counter | None = None,
+    scanner: Callable = scan,
+    *,
+    sink: Sink | None = None,
+) -> list[str]:
+    """items with every secret masked, same length and order.
+
+    sink is called with (item index, rule, secret) for each match; see tix/leaks.py.
+    """
     counts = counts if counts is not None else Counter()
     out = []
-    for t in items:
-        t, n = PEM.subn(PEM_MARK, t)
-        if n:
-            counts["private-key"] += n
-        out.append(t)
-    return _gitleaks(out, counts, scanner)
+    note = sink or (lambda i, rule, secret: None)
+    for i, t in enumerate(items):
+
+        def pem(m: re.Match, i: int = i) -> str:
+            counts["private-key"] += 1
+            note(i, "private-key", m[0])
+            return PEM_MARK
+
+        out.append(PEM.sub(pem, t))
+    return _gitleaks(out, counts, scanner, note)
 
 
-def _gitleaks(items: list[str], counts: Counter, scanner: Callable) -> list[str]:
+def _gitleaks(
+    items: list[str], counts: Counter, scanner: Callable, note: Sink, base: int = 0
+) -> list[str]:
+    """base: the index of items[0] in the list texts() was given."""
     if not any(items):
         return items
     if len(items) > 1 and sum(map(len, items)) > BATCH_CHARS:
-        return _halves(items, counts, scanner)
+        return _halves(items, counts, scanner, note, base)
     found: dict[str, str] = {
         s: r for r, s in scanner(SEP.join(items)) if s and not s.startswith("<redacted:")
     }
@@ -101,16 +118,19 @@ def _gitleaks(items: list[str], counts: Counter, scanner: Callable) -> list[str]
     if any(not any(s in t for t in items) for s in found):
         # A match that spans two messages, or that we cannot find again: look at each alone.
         if len(items) > 1:
-            return _halves(items, counts, scanner)
+            return _halves(items, counts, scanner, note, base)
         counts["withheld"] += 1
+        for s, rule in found.items():
+            note(base, rule, s)
         return [WITHHELD]
     pat = re.compile("|".join(map(re.escape, sorted(found, key=len, reverse=True))))
 
-    def sub(m: re.Match) -> str:
+    def sub(m: re.Match, i: int) -> str:
         counts[found[m[0]]] += 1
+        note(i, found[m[0]], m[0])
         return _mark(found[m[0]], m[0])
 
-    return [pat.sub(sub, t) for t in items]
+    return [pat.sub(lambda m, i=i: sub(m, i), t) for i, t in enumerate(items, base)]
 
 
 def tree(node, clean: Callable[[list[str]], list[str]] | None = None):
@@ -135,9 +155,12 @@ def tree(node, clean: Callable[[list[str]], list[str]] | None = None):
     return walk(node, True)
 
 
-def _halves(items: list[str], counts: Counter, scanner: Callable) -> list[str]:
+def _halves(
+    items: list[str], counts: Counter, scanner: Callable, note: Sink, base: int
+) -> list[str]:
     k = len(items) // 2
-    return _gitleaks(items[:k], counts, scanner) + _gitleaks(items[k:], counts, scanner)
+    first = _gitleaks(items[:k], counts, scanner, note, base)
+    return first + _gitleaks(items[k:], counts, scanner, note, base + k)
 
 
 def store(con: sqlite3.Connection, dry_run: bool = False) -> tuple[Counter, int]:
