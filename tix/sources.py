@@ -112,6 +112,18 @@ INTERACTIVE_ENTRYPOINTS = {"cli", "claude-desktop", "claude-vscode", "claude-jet
 STAMPED_ENTRYPOINTS = {"claude-desktop"}
 
 
+def _ignored_hook(d: dict) -> str | None:
+    """The hook's name, if this record says a PostToolUse hook's output was thrown away and the
+    tool's original output used. The record's own text is not kept: it can quote the output."""
+    a = d.get("attachment")
+    if not isinstance(a, dict) or a.get("type") != "hook_error_during_execution":
+        return None
+    if a.get("hookEvent") != "PostToolUse":
+        return None
+    name = a.get("hookName")
+    return name if isinstance(name, str) and re.fullmatch(r"[\w:.-]{1,80}", name) else "PostToolUse"
+
+
 def parse_claude_code(path: str) -> Session | None:
     is_sub = "/subagents/" in path
     sid_native = os.path.basename(path)[: -len(".jsonl")]
@@ -134,6 +146,9 @@ def parse_claude_code(path: str) -> Session | None:
             continue
         if t == "summary" and d.get("summary"):
             title = title or d["summary"]
+            continue
+        if t == "attachment" and s is not None and (hook := _ignored_hook(d)):
+            s.ignored_hooks.append((_iso(d.get("timestamp")), hook))
             continue
         if t == "attachment" and s is not None and not is_sub:
             a = d.get("attachment") or {}

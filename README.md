@@ -26,6 +26,7 @@ uv run tix words --days 7 --project org-web      # S's own typed words
 uv run tix util --days 7 --min-wall 5            # where each thread's wall time went
 uv run tix util --by project --days 30 --json
 uv run tix ingest --respan                       # re-parse live logs to backfill spans
+uv run tix leaks                                 # secrets that reached a transcript and still need rotating
 uv run tix slow --days 7                          # slow or slowing tests and builds, long waits
 uv run tix states --rebuild [--days N]          # materialize the per-thread state partition
 uv run tix serve [--host 127.0.0.1] [--port 8765]   # zoomable live Gantt in the browser
@@ -526,6 +527,40 @@ lane (inference slices named by model, tool slices by tool name, waits in cats `
 `wait_background`, `wait_other`) plus `<thread> ∥2`, `∥3`... lanes where slices overlap, and
 `<thread> bg` lanes for background jobs. Flow arrows link an Agent/Task call to the child's lane, and a
 `C` counter per root plots threads in `inference` and in a tool. Args carry span details, never text.
+
+## Leak sensor: hear about a key that reached a transcript (`tix leaks`)
+
+Masking keeps a key out of the index, but the raw log and the model provider have already seen it.
+So when `tix ingest` masks something, it also writes it down in `leaks.db` beside the index: a keyed
+hash, the rule, the host, the session, the message number and the time. Never the text.
+
+```
+uv run tix leaks                     # open leaks that alerted, or would have
+uv run tix leaks --all               # everything recorded, closed and record-only ones too
+uv run tix leaks done 1a2b3c4d       # rotated: this value never alerts again
+uv run tix leaks ignore 1a2b3c4d     # not a secret: the same, for a false positive
+uv run tix leaks scan --days 3       # dry run over recent logs: counts by rule, nothing written
+```
+
+- **One secret, one alert**, however many sessions, hosts and re-reads it shows up in. A private key
+  counts as the same one with different line breaks, base64-encoded, or cut short.
+- **A new ledger starts quiet.** Matches in messages older than the ledger are recorded without an
+  alert. If such a secret turns up in a newer message, that does alert.
+- **Rules that match by context** (`generic-api-key`, `jwt` and a few more, see `QUIET` in
+  `tix/leaks.py`) are recorded and never alert. Add others with `TIX_LEAK_QUIET="rule-a rule-b"`.
+- **Ignored redactions.** Claude Code logs a `hook_error_during_execution` record when it drops what a
+  PostToolUse hook returned and keeps the original output. With a redaction hook installed that can
+  mean a secret got through, so it alerts too (rule `redaction-ignored`), once per session, hook and day.
+- **Sending.** `TIX_LEAK_ALERT` is a command to run with the message, for example
+  `notify --id {key} {text}`; without `{text}` the message goes to its stdin. All new leaks of one
+  ingest go in one message of at most 480 characters. If the command fails, the next ingest tries again.
+  With no command nothing is sent and the alerts are listed as `held`; setting one later doesn't
+  send those.
+- **The key** for the hashes is `~/.config/tix/leak-key`, made on first use. If it is lost or changed,
+  ingest stops with an error instead of treating every known leak as new. `./backup` copies neither
+  the key nor the ledger.
+- **Not seen:** text the index doesn't keep, such as the part of a tool result after 4,000 characters,
+  and secrets that no gitleaks rule knows. `TIX_LEAKS=off` turns the sensor off.
 
 ## Licence
 

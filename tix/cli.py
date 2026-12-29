@@ -8,6 +8,7 @@ tix slow [--days 2] [--log FILE] [--refusals LOG]   slow or slowing tests and bu
 tix wakes [SESSION] [--days 7] [--min-cost 5] [--calls]   $ by turn starter, ctx size
 tix search PHRASE [--service S] [--owner] [--no-tools] [--since DATE] [-n 20] [--server URL]
 tix push --to URL                  send changed sessions to a tix server
+tix leaks [--all] | done ID | ignore ID | reopen ID | scan [--days 3]   secrets seen in transcripts
 tix words  [--since DATE] [--project P] [--service S] [--jsonl]
 tix util [--days 7 | --since T] [--until T] [--project P] [--session SID] [--by thread|session|project]
          [--min-wall MIN] [--long-wait MIN] [--json]     wall-time split per thread (needs spans)
@@ -212,6 +213,41 @@ def cmd_mask(a):
     for rule, k in counts.most_common():
         print(f"{k:7}  {rule}")
     print(f"{n} rows {'would change' if a.dry_run else 'changed'}")
+
+
+def cmd_leaks(a):
+    from collections import Counter
+
+    from . import leaks
+
+    if a.action == "scan":
+        led, files = leaks.scan(a.days, a.workers)
+        n, seen = Counter(), Counter()
+        for r in led.rows(everything=True):
+            k = (r["rule"], "alert" if r["alert"] != "none" else "record only")
+            n[k] += 1
+            seen[k] += r["sessions"]
+        print(f"{files} logs changed in the last {a.days:g} days")
+        _table([[*k, c, seen[k]] for k, c in n.most_common()], ["rule", "", "secrets", "sightings"])
+        return
+    con = db.connect(a.db, readonly=True)
+    path = leaks.path_for(con)
+    if path is None or not path.exists():
+        raise SystemExit("tix leaks: no ledger yet (tix ingest makes it)")
+    try:
+        led = leaks.Ledger(path)
+        if a.action == "list":
+            rows = led.rows(everything=a.all)
+            cols = ["id", "rule", "status", "alert", "host", "ts", "sessions", "sid", "seq"]
+            _table([[r[c] for c in cols] for r in rows], cols)
+            return
+        if not a.ids:
+            raise SystemExit(f"tix leaks {a.action}: give one or more ids")
+        for i in a.ids:
+            to = {"done": "done", "ignore": "ignored", "reopen": "open"}[a.action]
+            print(f"{led.close_out(i, to)}: {to}")
+    except leaks.LeakError as e:
+        raise SystemExit(f"tix leaks: {e}") from None
 
 
 def cmd_remap(a):
@@ -687,6 +723,18 @@ def main(argv=None):
     )
     s.add_argument("--dry-run", action="store_true", help="count matches, change nothing")
     s.set_defaults(f=cmd_mask)
+
+    s = sub.add_parser("leaks", help="secrets seen in transcripts, by keyed hash (tix/leaks.py)")
+    s.add_argument(
+        "action", nargs="?", default="list", choices=["list", "done", "ignore", "reopen", "scan"]
+    )
+    s.add_argument(
+        "ids", nargs="*", help="for done, ignore and reopen: ids or their first 6+ digits"
+    )
+    s.add_argument("--all", action="store_true", help="list closed and record-only ones too")
+    s.add_argument("--days", type=float, default=3, help="scan: how far back (counts, no writes)")
+    s.add_argument("--workers", type=int, default=4, help="scan: processes")
+    s.set_defaults(f=cmd_leaks)
 
     s = sub.add_parser("usage", help="token usage grouped by project/model/...")
     s.add_argument("--days", type=int, default=14)

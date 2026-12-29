@@ -19,6 +19,7 @@ from pathlib import Path
 
 from . import sources as S
 from .hosts import Origins
+from .leaks import open_for
 from .mapping import remap
 from .model import write
 
@@ -54,7 +55,7 @@ def _parse_agy(p):
     return S.parse_antigravity(p)
 
 
-def _live(con, name, files, parser, source, workers, titles=None, origins=None):
+def _live(con, name, files, parser, source, workers, titles=None, origins=None, leaks=None):
     todo = []
     for p in files:
         try:
@@ -74,7 +75,7 @@ def _live(con, name, files, parser, source, workers, titles=None, origins=None):
                     s.title = titles.get(s.native_id)
                 if origins is not None:
                     s.host = origins.host(p)
-                c[write(con, s)] += 1
+                c[write(con, s, leaks=leaks)] += 1
             _mark(con, p, size, mtime, source)
             if i % 200 == 199:
                 con.commit()
@@ -94,14 +95,14 @@ def export_files() -> dict[str, list[str]]:
     }
 
 
-def _export(con, name, paths, parser, force):
+def _export(con, name, paths, parser, force, leaks=None):
     c: Counter = Counter()
     for p in paths:
         ch, size, mtime = _changed(con, p)
         if not ch and not force:
             continue
         for s in parser(p):
-            c[write(con, s, append_only=True)] += 1
+            c[write(con, s, append_only=True, leaks=leaks)] += 1
         _mark(con, p, size, mtime, "export")
         con.commit()
     _log(f"{name}: {dict(c) or 'unchanged'}")
@@ -116,6 +117,16 @@ def run(
     quick: bool = False,
     respan: bool = False,
 ):
+    leaks = open_for(con)
+    try:
+        _run(con, leaks, only, force, workers, quick, respan)
+    finally:
+        # Also when a later step failed: what was found before it is already in the ledger.
+        if leaks:
+            leaks.deliver(_log)
+
+
+def _run(con, leaks, only, force, workers, quick, respan):
     want = lambda k: only is None or k in only  # noqa: E731
     if force:
         con.execute("DELETE FROM files")
@@ -135,6 +146,7 @@ def run(
                 "cc-jsonl",
                 workers,
                 origins=origins,
+                leaks=leaks,
             )
         )
     if want("codex"):
@@ -149,25 +161,37 @@ def run(
                 workers,
                 titles,
                 origins,
+                leaks,
             )
         )
     if want("antigravity"):
         files = S.antigravity_files()
-        _log(_live(con, "antigravity", files, _parse_agy, "agy-brain", workers, origins=origins))
+        _log(
+            _live(
+                con,
+                "antigravity",
+                files,
+                _parse_agy,
+                "agy-brain",
+                workers,
+                origins=origins,
+                leaks=leaks,
+            )
+        )
     if want("claude-ai"):
-        _export(con, "claude-ai", ex["claudeai"], S.parse_claudeai_conversations, force)
+        _export(con, "claude-ai", ex["claudeai"], S.parse_claudeai_conversations, force, leaks)
         for d in ex["duet"]:
             # Directory source: key the files table on its messages.json.
             key = os.path.join(d, "channels/messages.json")
             ch, size, mtime = _changed(con, key)
             if ch or force:
-                c = Counter(write(con, s, append_only=True) for s in S.parse_duet(d))
+                c = Counter(write(con, s, append_only=True, leaks=leaks) for s in S.parse_duet(d))
                 _mark(con, key, size, mtime, "export")
                 con.commit()
                 _log(f"duet: {dict(c)}")
     if want("chatgpt"):
-        _export(con, "chatgpt", ex["chatgpt"], S.parse_chatgpt_conversations, force)
-        _export(con, "chatgpt-groups", ex["chatgpt_groups"], S.parse_chatgpt_groups, force)
+        _export(con, "chatgpt", ex["chatgpt"], S.parse_chatgpt_conversations, force, leaks)
+        _export(con, "chatgpt-groups", ex["chatgpt_groups"], S.parse_chatgpt_groups, force, leaks)
     if want("agentsview"):
         for p in ex["agentsview"]:
             ch, size, mtime = _changed(con, p)
@@ -193,7 +217,7 @@ def run(
                 # Its sessions' logs are gone, but Syncthing remembers who made them.
                 if s.file and (h := origins.recorded(s.file)):
                     s.host = h
-                c[write(con, s)] += 1
+                c[write(con, s, leaks=leaks)] += 1
                 if i % 200 == 199:
                     con.commit()
             _mark(con, p, size, mtime, "agentsview")
